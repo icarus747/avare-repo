@@ -1,5 +1,5 @@
 
-AVARE_VERSION ?= 3.12.11
+AVARE_VERSION ?= 3.14.9
 
 IMAGE_NAME_REPO ?= avare_repo
 IMAGE_NAME_WEATHER ?= avare_weather
