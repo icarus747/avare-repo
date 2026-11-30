@@ -10,9 +10,10 @@ There are three docker containers that run for the Avare repository. Nginx for t
  - `Dockerfile` - Used to build the container image. Uses Python:3.12-slim.
  - `docker-compose.yml` - Suggested docker setup for this app to create a repository and a frontend webserver (nginx)
  - `default` - Basic site configuration for nginx
+ - `Makefile` - Used to create the docker images for repo and weather 
 
 # How to Start
-Clone this project into your collection of docker containers directory.  It uses docker-compose for container management. When you first run the container it will build the avare-repo and avare-weather images so it might take a while to compile. 
+Clone this project into your collection of docker containers directory.  It uses docker-compose for container management. You can create `docker-compose.override.yml` if you have unqiue docker settings you want to use, for instance a reverse proxy with traefik. When you first run the container it will build the avare-repo and avare-weather images so it might take a while to compile. 
 
 After the image is created 'avare-repo' will clone Avare's repository to local disk. avare-web will start and present a directory frontend for the files. 'avare-weather' will do 10 min updates to the weather, tfr, nexrad files. 
 
