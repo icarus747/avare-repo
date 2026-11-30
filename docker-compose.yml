@@ -1,4 +1,3 @@
-version: '3'
 services:
   nginx:
     image: ghcr.io/linuxserver/nginx
@@ -15,11 +14,25 @@ services:
 
   repo:
     container_name: avare-repo
-    build: ./
-    image: avare-repo
+    build:
+      context: ./
+      dockerfile: ./repo/Dockerfile
+    image: avare_repo:latest
     environment:
       - PUID=1000
       - PGID=1000
-        #- REPO='http://example.org/'  #Used this if you want to uses something other than avare's repo
+      # - REPO=${REPO}  #Used this if you want to uses something other than avare's repo. Place in .env file
     volumes:
-      - $PWD/config/www:/config/www
+      - $PWD/config/www/regions:/config/www/regions
+  wx:
+    container_name: avare-wx
+    build:
+      context: ./
+      dockerfile: ./weather/Dockerfile
+    image: avare_weather:latest
+    environment:
+      - PUID=1000
+      - PGID=1000
+        #- REPO='${REPO}  #Used this if you want to uses something other than avare's repo. Place in .env file
+    volumes:
+      - $PWD/config/www/regions:/config/www/regions
