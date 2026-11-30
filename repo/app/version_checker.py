@@ -5,6 +5,7 @@ import subprocess
 import requests
 from bs4 import BeautifulSoup
 from yarl import URL
+import re
 
 # Constants
 VERSION_URL = "http://www.apps4av.org/regions/version.php"
@@ -17,21 +18,37 @@ DOWNLOAD_DIR = "/config/www/regions"  # Directory for downloading files
 
 
 def get_remote_version():
-    """Fetches the remote version from the version URL."""
+    """Scrapes the base URL's directory listing and returns the highest numeric folder name."""
     try:
-        response = requests.get(VERSION_URL)
+        response = requests.get(str(BASE_URL))
         response.raise_for_status()
-        return response.text.strip()
+        soup = BeautifulSoup(response.text, "html.parser")
+
+        versions = []
+        for link in soup.find_all("a"):
+            href = link.get("href", "")
+            # Take the last path segment so "2411/", "/regions/2411/" and full URLs all work
+            name = href.rstrip("/").split("/")[-1]
+            if re.fullmatch(r"\d+", name):
+                versions.append(name)
+
+        if not versions:
+            print("No numeric version folders found at remote.")
+            return None
+
+        return max(versions, key=int)  # compare numerically, return the original folder name
     except requests.RequestException as e:
         print(f"Error fetching remote version: {e}")
         return None
 
 
 def get_local_version():
-    """Reads the local version from the version.php file."""
+    """Reads the locally stored version number, or None if missing/invalid."""
     if os.path.exists(VERSION_FILE):
         with open(VERSION_FILE, "r") as f:
-            return f.read().strip()
+            value = f.read().strip()
+        if value.isdigit():
+            return value
     return None
 
 
@@ -42,9 +59,11 @@ def get_local_static():
 
 
 def save_local_version(version):
-    """Saves the given version to the version.php file."""
+    """Writes the downloaded version number to the local version.php file."""
+    os.makedirs(os.path.dirname(VERSION_FILE), exist_ok=True)
     with open(VERSION_FILE, "w") as f:
         f.write(version)
+    print(f"Local version file {VERSION_FILE} set to {version}")
 
 
 def fetch_files_from_directory(version):
@@ -76,22 +95,30 @@ def save_to_input_file(files):
 
 
 def download_files_with_aria2(version):
-    """Calls aria2c to download the files listed in input.txt."""
+    """Calls aria2c to download the files listed in input.txt. Returns True on success."""
     download_path = os.path.join(DOWNLOAD_DIR, version)
+    os.makedirs(download_path, exist_ok=True)
 
-    # Create a directory for the new version
-    if not os.path.exists(download_path):
-        os.makedirs(download_path)
-
-    # Execute aria2c to download files into the version-specific directory
     try:
         subprocess.run(
             ["aria2c", "-i", INPUT_FILE, "-d", download_path, "--continue=true"],
             check=True,
         )
         print(f"Downloaded files to {download_path}")
+        return True
     except subprocess.CalledProcessError as e:
         print(f"Error running aria2c: {e}")
+        return False
+
+
+def get_local_version():
+    """Reads the locally stored version number, or None if missing/invalid."""
+    if os.path.exists(VERSION_FILE):
+        with open(VERSION_FILE, "r") as f:
+            value = f.read().strip()
+        if value.isdigit():
+            return value
+    return None
 
 
 def check_for_updates():
@@ -102,19 +129,20 @@ def check_for_updates():
 
     local_version = get_local_version()
 
-    if local_version != remote_version:
-        print(f"New version found: {remote_version}")
+    if local_version is None or int(remote_version) > int(local_version):
+        print(f"New version found: {remote_version} (local: {local_version})")
         files = fetch_files_from_directory(remote_version)
         if files:
             save_to_input_file(files)
-            download_files_with_aria2(remote_version)
-            save_local_version(remote_version)
-            print(f"Updated input.txt with {len(files)} files and downloaded them.")
+            if download_files_with_aria2(remote_version):
+                save_local_version(remote_version)
+                print(f"Updated input.txt with {len(files)} files and downloaded them.")
+            else:
+                print("Download failed; will retry next check.")
         else:
             print("No files found to update.")
     else:
         print("Local version is up-to-date.")
-
 
 def check_for_static():
     local_static = get_local_static()
