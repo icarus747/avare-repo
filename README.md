@@ -15,6 +15,8 @@ There are three docker containers that run for the Avare repository. Nginx for t
 # How to Start
 Clone this project into your collection of docker containers directory.  It uses docker-compose for container management. You can create `docker-compose.override.yml` if you have unqiue docker settings you want to use, for instance a reverse proxy with traefik. When you first run the container it will build the avare-repo and avare-weather images so it might take a while to compile. 
 
+Note that `$PWD`, found in the docker-compose.yml file, is linux for "print working directory." A shortcut to the directory the repo was cloned into. Some systems might need the absolute path. 
+
 After the image is created 'avare-repo' will clone Avare's repository to local disk. avare-web will start and present a directory frontend for the files. 'avare-weather' will do 10 min updates to the weather, tfr, nexrad files. 
 
 In your Avare app on your phone/tablet proceed to `Menu ► Preferences ► Storage and Downloads ► Private Server Address`.  Here you can put in your server IP address or domain name. ie: `http://192.168.1.25/regions`  Its is important to add regions after the address.  This is to mimics apps4av server.

@@ -7,7 +7,7 @@ services:
       - PGID=1000
       - TZ=America/Chicago
     volumes:
-      - $PWD/config:/config
+      - $PWD/config:/config #$PWD is the working directory. Some systems might need the absolute path.
     ports:
       - 80:80
     restart: unless-stopped
@@ -21,9 +21,9 @@ services:
     environment:
       - PUID=1000
       - PGID=1000
-      # - REPO=${REPO}  #Used this if you want to uses something other than avare's repo. Place in .env file
+      # - REPO=${REPO}  #Used this if you want to uses something other than avare's repo. Like a buddies private server.
     volumes:
-      - $PWD/config/www/regions:/config/www/regions
+      - $PWD/config/www/regions:/config/www/regions #$PWD is the working directory. Some systems might need the absolute path. 
   wx:
     container_name: avare-wx
     build:
@@ -35,4 +35,4 @@ services:
       - PGID=1000
       - INTERVAL_MIN=60 #Pulls every 60 mins when the container starts. 
     volumes:
-      - $PWD/config/www/regions:/config/www/regions
+      - $PWD/config/www/regions:/config/www/regions #$PWD is the working directory. Some systems might need the absolute path. 
