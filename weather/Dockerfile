@@ -8,6 +8,8 @@ RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+ARG INTERVAL_MIN=60
+ENV INTERVAL_MIN=$INTERVAL_MIN
 
 # Install the Python venv dependencies
 RUN python -m venv venv && \

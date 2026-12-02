@@ -6,7 +6,7 @@ from bs4 import BeautifulSoup
 # Constants
 BASE_URL = "http://www.apps4av.org/regions/"
 DOWNLOAD_DIR = "/config/www/regions"  # Directory for saving downloaded files
-CHECK_INTERVAL_SECONDS = 10 * 60  # 10 minutes in seconds
+CHECK_INTERVAL_SECONDS = int(os.environ["INTERVAL_MIN"]) * 60
 
 def fetch_zip_files():
     """Scrapes the 'regions' directory for .zip files."""

@@ -17,7 +17,7 @@ Clone this project into your collection of docker containers directory.  It uses
 
 After the image is created 'avare-repo' will clone Avare's repository to local disk. avare-web will start and present a directory frontend for the files. 'avare-weather' will do 10 min updates to the weather, tfr, nexrad files. 
 
-In your Avare app on your phone/tablet proceed to `Menu ► Preferences ► Storage and Downloads ► Private Server Address`.  Here you can put in your server IP address or domain name. ie: `http://192.168.1.25/`
+In your Avare app on your phone/tablet proceed to `Menu ► Preferences ► Storage and Downloads ► Private Server Address`.  Here you can put in your server IP address or domain name. ie: `http://192.168.1.25/regions`  Its is important to add regions after the address.  This is to mimics apps4av server.
 
 When your local repo is out of date, subfolder to regsions, just stop the container and start it back.  The `version_checker.py` file will look for the new data and sync it to your server.  Not that you will not need the old folder once it is out of date. Delete the older folder in `config/www/regions/xxxx`  where `xxxx` is the version number.  The lower number is the older data. 
 
