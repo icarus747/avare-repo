@@ -1,29 +1,123 @@
-# avare-repo
-Docker app that is used to pull down charts from avare
+<div align="center">
 
-# App Files
-There are three docker containers that run for the Avare repository. Nginx for the web interface, avare-repo to download the master zip files, and avare-wx to do 10 minuite updates to the weather/tfr/nexrad files. 
+# ✈️ avare-repo
 
- - `version_checker.py` - Script to create the environment.
- - `check_weather.py` - Periodic updates to weather, tfr, nexrad data files
- - `requirements.txt` - Used during build to install the required python libraries.
- - `Dockerfile` - Used to build the container image. Uses Python:3.12-slim.
- - `docker-compose.yml` - Suggested docker setup for this app to create a repository and a frontend webserver (nginx)
- - `default` - Basic site configuration for nginx
- - `Makefile` - Used to create the docker images for repo and weather 
+**Your own private chart server for [Avare](https://www.apps4av.org/).**
+Mirror the aviation charts and weather data to your own hardware, then point the app at it.
 
-# How to Start
-Clone this project into your collection of docker containers directory.  It uses docker-compose for container management. You can create `docker-compose.override.yml` if you have unqiue docker settings you want to use, for instance a reverse proxy with traefik. When you first run the container it will build the avare-repo and avare-weather images so it might take a while to compile. 
+![Docker](https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white)
+![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![nginx](https://img.shields.io/badge/web-nginx-009639?logo=nginx&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-Note that `$PWD`, found in the docker-compose.yml file, is linux for "print working directory." A shortcut to the directory the repo was cloned into. Some systems might need the absolute path. 
+</div>
 
-After the image is created 'avare-repo' will clone Avare's repository to local disk. avare-web will start and present a directory frontend for the files. 'avare-weather' will do 60 minutes updates to the weather, tfr, nexrad files. 
+---
 
-In your Avare app on your phone/tablet proceed to `Menu ► Preferences ► Storage and Downloads ► Private Server Address`.  Here you can put in your server IP address or domain name. ie: `http://192.168.1.25/regions`  Its is important to add regions after the address.  This is to mimics apps4av server.
+## Why?
 
-When your local repo is out of date, subfolder to regsions, just stop the container and start it back.  The `version_checker.py` file will look for the new data and sync it to your server.  Not that you will not need the old folder once it is out of date. Delete the older folder in `config/www/regions/xxxx`  where `xxxx` is the version number.  The lower number is the older data.
-> [!IMPORTANT]
-> You may have to manually define the `version.php` file with the correct # based on when you sync/initialize the repo.  Sometimes a newer version is released while its valid period is in the future.
+Avare normally downloads charts from the public apps4av servers. Running your own repository lets you:
+
+- 📥 **Download once, share with every device** on your network
+- 🛫 **Prep offline**: charts stay on your server, so updating tablets at the hangar or FBO is fast
+- 🌦️ **Keep weather fresh**: weather, TFR, and NEXRAD files refresh automatically
+- 🔁 **Stay current hands-free**: new chart cycles are detected and synced on restart
+
+## How it works
+
+Three containers run together:
+
+| Container | Role |
+|---|---|
+| `nginx` | Web front end that serves the files (and a browsable directory) |
+| `avare-repo` | Downloads and syncs the master chart zip files |
+| `avare-wx` | Periodically refreshes weather, TFR, and NEXRAD data |
+
+## Quick start
+
+**Requirements:** Linux host with [Docker](https://docs.docker.com/engine/install/) and Docker Compose, plus enough disk space for the chart data.
+
+```bash
+# 1. Clone into your Docker projects directory
+git clone https://github.com/icarus747/avare-repo.git
+cd avare-repo
+
+# 2. Build and start everything
+docker compose up -d --build
+```
+
+The first run builds the `avare-repo` and `avare-wx` images and then clones Avare's repository to local disk, so **expect it to take a while**. Follow progress with:
+
+```bash
+docker compose logs -f
+```
 
 > [!NOTE]
-> This does not work with Avare-X.  The developers removed the private server option and requires additional container resources to make it work.  In short you have to use your local DNS server to point their domain to a local reverse proxy.  The reverse proxy will redirect to your server. It is possible with containers like pihole and traefik. 
+> The compose file uses `$PWD` for volume paths. Some systems need an absolute path instead. If you see mount errors, replace `$PWD` with the full path to the cloned directory.
+
+When it finishes, browse to `http://<your-server>/` to see the file listing.
+
+## Connect the Avare app
+
+On your phone or tablet:
+
+1. Open **Menu ► Preferences ► Storage and Downloads ► Private Server Address**
+2. Enter your server address **with `/regions` on the end**:
+
+   ```
+   http://192.168.1.25/regions
+   ```
+
+> [!IMPORTANT]
+> `/regions` is required. It mirrors the path layout of the apps4av server.
+
+## Keeping charts up to date
+
+When a new chart cycle is released:
+
+1. Restart the containers:
+   ```bash
+   docker compose restart
+   ```
+2. `version_checker.py` looks for new data and syncs it to your server.
+3. Delete the superseded folder at `config/www/regions/xxxx`, where `xxxx` is the version number. **The lower number is the older data.**
+
+> [!IMPORTANT]
+> You may need to set `version.php` manually to the correct version number based on when you initialized or synced the repo. Occasionally a newer cycle is published while its valid period is still in the future.
+
+## Customizing
+
+Create a `docker-compose.override.yml` for settings unique to your setup. A common use is putting the stack behind a reverse proxy such as Traefik. Docker Compose picks the override file up automatically.
+
+## Project layout
+
+| File | Purpose |
+|---|---|
+| `version_checker.py` | Creates the environment and checks for new chart versions |
+| `check_weather.py` | Periodic updates of weather, TFR, and NEXRAD data |
+| `requirements.txt` | Python libraries installed at build time |
+| `Dockerfile` | Container image (Python 3.12-slim) |
+| `docker-compose.yml` | Suggested setup: repo, weather updater, and nginx front end |
+| `default` | Basic nginx site configuration |
+| `Makefile` | Builds the `repo` and `weather` images |
+
+## Troubleshooting
+
+- **Containers not starting / mount errors:** replace `$PWD` in `docker-compose.yml` with an absolute path.
+- **App can't find charts:** confirm the Private Server Address ends in `/regions`.
+- **App says data is outdated or not yet valid:** check `version.php` (see the note above).
+- **Disk filling up:** delete old version folders under `config/www/regions/`.
+
+## ⚠️ Avare-X is not supported
+
+Avare-X removed the private server option. The only workaround is to point their domain at a local reverse proxy through your own DNS server (for example Pi-hole plus Traefik) and have the proxy redirect to your server. It's possible, but it needs extra setup and is outside the scope of this project.
+
+## License
+
+[MIT](LICENSE)
+
+---
+
+<div align="center">
+<sub>Not affiliated with or endorsed by apps4av / Avare.</sub>
+</div>
