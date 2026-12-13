@@ -118,8 +118,11 @@ avare-repo/
 ├── docker-compose.yml          # Suggested setup: repo, weather updater, nginx
 ├── Makefile                    # Builds the repo and weather images
 ├── config/
-│   └── nginx/site-confs/
-│       └── default             # Basic nginx site configuration
+│   ├── nginx/site-confs/
+│   │   └── default             # Basic nginx site configuration
+│   └── www/                    # Web root served by nginx (created on first run)
+│       └── regions/            # Everything the Avare app downloads: charts + weather/TFR/NEXRAD
+│           └── xxxx/           # One folder per chart version (lower number = older)
 ├── repo/                       # avare-repo image
 │   ├── Dockerfile              # python:3.14-slim + aria2
 │   └── app/
