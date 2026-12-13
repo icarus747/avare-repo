@@ -7,7 +7,7 @@ services:
       - PGID=1000
       - TZ=America/Chicago
     volumes:
-      - $PWD/config:/config #$PWD is the working directory. Some systems might need the absolute path.
+      - ./config:/config
     ports:
       - 80:80
     restart: unless-stopped
@@ -18,12 +18,15 @@ services:
       context: ./
       dockerfile: ./repo/Dockerfile
     image: avare_repo:latest
-    environment:
-      - PUID=1000
-      - PGID=1000
-      # - REPO=${REPO}  #Used this if you want to uses something other than avare's repo. Like a buddies private server.
+    # To sync from something other than Avare's repo (like a buddy's private
+    # server), uncomment this and set REPO in a .env file or your
+    # docker-compose.override.yml:
+    # environment:
+    #   - REPO=${REPO}
     volumes:
-      - $PWD/config/www/regions:/config/www/regions #$PWD is the working directory. Some systems might need the absolute path. 
+      - ./config/www/regions:/config/www/regions
+    restart: unless-stopped
+
   wx:
     container_name: avare-wx
     build:
@@ -31,8 +34,7 @@ services:
       dockerfile: ./weather/Dockerfile
     image: avare_weather:latest
     environment:
-      - PUID=1000
-      - PGID=1000
-      - INTERVAL_MIN=60 #Pulls every 60 mins when the container starts. 
+      - INTERVAL_MIN=60 # Minutes between weather pulls (also pulls once at container start)
     volumes:
-      - $PWD/config/www/regions:/config/www/regions #$PWD is the working directory. Some systems might need the absolute path. 
+      - ./config/www/regions:/config/www/regions
+    restart: unless-stopped

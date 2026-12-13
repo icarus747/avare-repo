@@ -24,7 +24,7 @@ Avare normally downloads charts from the public apps4av servers. Running your ow
 
 ## How it works
 
-Three containers run together:
+Three containers run together, and all restart automatically unless you stop them:
 
 | Container | Role |
 |---|---|
@@ -50,9 +50,6 @@ The first run builds the `avare-repo` and `avare-wx` images and then clones Avar
 ```bash
 docker compose logs -f
 ```
-
-> [!NOTE]
-> The compose file uses `$PWD` for volume paths. Some systems need an absolute path instead. If you see mount errors, replace `$PWD` with the full path to the cloned directory.
 
 When it finishes, browse to `http://<your-server>/` to see the file listing.
 
@@ -149,7 +146,7 @@ avare-repo/
 
 ## Troubleshooting
 
-- **Containers not starting / mount errors:** replace `$PWD` in `docker-compose.yml` with an absolute path.
+- **Containers not starting:** run `docker compose logs` to see which service is failing.
 - **App can't find charts:** confirm the Private Server Address ends in `/regions`.
 - **App says data is outdated or not yet valid:** check `version.php` (see the note above).
 - **Directory listing times look off:** set `TZ` on the `nginx` service (see Configuration).
