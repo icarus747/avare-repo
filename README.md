@@ -6,7 +6,6 @@
 Mirror the aviation charts and weather data to your own hardware, then point the app at it.
 
 ![Docker](https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white)
-![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![nginx](https://img.shields.io/badge/web-nginx-009639?logo=nginx&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -30,8 +29,8 @@ Three containers run together:
 | Container | Role |
 |---|---|
 | `nginx` | Web front end that serves the files (and a browsable directory) |
-| `avare-repo` | Downloads and syncs the master chart zip files |
-| `avare-wx` | Periodically refreshes weather, TFR, and NEXRAD data |
+| `avare-repo` | Downloads and syncs the master chart zip files (using `aria2`) |
+| `avare-wx` | Refreshes weather, TFR, and NEXRAD data every 60 minutes by default |
 
 ## Quick start
 
@@ -62,17 +61,41 @@ When it finishes, browse to `http://<your-server>/` to see the file listing.
 On your phone or tablet:
 
 1. Open **Menu ► Preferences ► Storage and Downloads ► Private Server Address**
-2. Enter your server address **with `/regions` on the end**:
+2. Enter your server's address followed by `/regions`:
 
- ```
+   ```
    http://<your-server>/regions
-```
+   ```
 
    Replace `<your-server>` with your server's IP address or hostname, e.g. `http://192.168.1.25/regions`.
 
-
 > [!IMPORTANT]
 > `/regions` is required. It mirrors the path layout of the apps4av server.
+
+> [!TIP]
+> Give the server a static IP or a DHCP reservation so the address doesn't change. Your phone or tablet must be able to reach the server (same network, or a VPN).
+
+## Configuration
+
+Defaults are set in the Dockerfiles. Override them with `environment:` (or `build.args:`) in a `docker-compose.override.yml`.
+
+| Variable | Used by | Default | Purpose |
+|---|---|---|---|
+| `INTERVAL_MIN` | `avare-wx` | `60` | Minutes between weather / TFR / NEXRAD updates |
+| `TZ` | both | `America/Chicago` | Container timezone. Set this to your own |
+| `REPO` | `avare-repo` | `http://www.apps4av.org/regions/` | Upstream source the charts are synced from |
+
+Example `docker-compose.override.yml`:
+
+```yaml
+services:
+  avare-wx:                    # use the service name from docker-compose.yml
+    environment:
+      - INTERVAL_MIN=30
+      - TZ=America/New_York
+```
+
+An override file is also the right place for anything else unique to your setup, such as Traefik labels for a reverse proxy. Docker Compose picks it up automatically.
 
 ## Keeping charts up to date
 
@@ -88,27 +111,32 @@ When a new chart cycle is released:
 > [!IMPORTANT]
 > You may need to set `version.php` manually to the correct version number based on when you initialized or synced the repo. Occasionally a newer cycle is published while its valid period is still in the future.
 
-## Customizing
-
-Create a `docker-compose.override.yml` for settings unique to your setup. A common use is putting the stack behind a reverse proxy such as Traefik. Docker Compose picks the override file up automatically.
-
 ## Project layout
 
-| File | Purpose |
-|---|---|
-| `version_checker.py` | Creates the environment and checks for new chart versions |
-| `check_weather.py` | Periodic updates of weather, TFR, and NEXRAD data |
-| `requirements.txt` | Python libraries installed at build time |
-| `Dockerfile` | Container image (Python 3.12-slim) |
-| `docker-compose.yml` | Suggested setup: repo, weather updater, and nginx front end |
-| `default` | Basic nginx site configuration |
-| `Makefile` | Builds the `repo` and `weather` images |
+```
+avare-repo/
+├── docker-compose.yml          # Suggested setup: repo, weather updater, nginx
+├── Makefile                    # Builds the repo and weather images
+├── config/
+│   └── nginx/site-confs/
+│       └── default             # Basic nginx site configuration
+├── repo/                       # avare-repo image
+│   ├── Dockerfile              # python:3.14-slim + aria2
+│   └── app/
+│       ├── version_checker.py  # Creates the environment, checks for and syncs new chart versions
+│       └── requirements.txt    # Python libraries installed at build time
+└── weather/                    # avare-wx image
+    ├── Dockerfile              # python:3.14-slim
+    └── app/
+        └── check_weather.py    # Periodic weather / TFR / NEXRAD updates
+```
 
 ## Troubleshooting
 
 - **Containers not starting / mount errors:** replace `$PWD` in `docker-compose.yml` with an absolute path.
 - **App can't find charts:** confirm the Private Server Address ends in `/regions`.
 - **App says data is outdated or not yet valid:** check `version.php` (see the note above).
+- **Timestamps or update times look off:** set `TZ` to your timezone (see Configuration).
 - **Disk filling up:** delete old version folders under `config/www/regions/`.
 
 ## ⚠️ Avare-X is not supported
