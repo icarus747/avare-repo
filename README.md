@@ -28,7 +28,7 @@ Three containers run together:
 
 | Container | Role |
 |---|---|
-| `nginx` | Web front end that serves the files (and a browsable directory) |
+| `avare-web` | nginx web front end that serves the files (and a browsable directory) |
 | `avare-repo` | Downloads and syncs the master chart zip files (using `aria2`) |
 | `avare-wx` | Refreshes weather, TFR, and NEXRAD data every 60 minutes by default |
 
@@ -77,22 +77,30 @@ On your phone or tablet:
 
 ## Configuration
 
-Defaults are set in the Dockerfiles. Override them with `environment:` (or `build.args:`) in a `docker-compose.override.yml`.
+Defaults live in `docker-compose.yml` and the Dockerfiles. Override them with `environment:` in a `docker-compose.override.yml` (it's git-ignored, so your changes survive updates).
 
-| Variable | Used by | Default | Purpose |
+| Variable | Service | Default | Purpose |
 |---|---|---|---|
-| `INTERVAL_MIN` | `avare-wx` | `60` | Minutes between weather / TFR / NEXRAD updates |
-| `TZ` | both | `America/Chicago` | Container timezone. Set this to your own |
-| `REPO` | `avare-repo` | `http://www.apps4av.org/regions/` | Upstream source the charts are synced from |
+| `INTERVAL_MIN` | `wx` | `60` | Minutes between weather / TFR / NEXRAD updates |
+| `TZ` | `nginx` | `America/Chicago` | Timezone for the directory-listing times. Set this to your own |
+| `REPO` | `repo` | `http://www.apps4av.org/regions/` | Upstream source the charts are synced from |
 
-Example `docker-compose.override.yml`:
+> [!NOTE]
+> `REPO` only applies to the chart sync. The `wx` service always pulls weather data from apps4av.org.
+
+Example `docker-compose.override.yml` (service names are `nginx`, `repo`, and `wx`):
 
 ```yaml
 services:
-  avare-wx:                    # use the service name from docker-compose.yml
+  wx:
     environment:
       - INTERVAL_MIN=30
+  nginx:
+    environment:
       - TZ=America/New_York
+  repo:
+    environment:
+      - REPO=http://my-buddys-server/regions/
 ```
 
 An override file is also the right place for anything else unique to your setup, such as Traefik labels for a reverse proxy. Docker Compose picks it up automatically.
@@ -106,10 +114,10 @@ When a new chart cycle is released:
    docker compose restart
    ```
 2. `version_checker.py` looks for new data and syncs it to your server.
-3. Delete the superseded folder at `config/www/regions/xxxx`, where `xxxx` is the version number. **The lower number is the older data.**
+3. Delete the superseded numbered folder at `config/www/regions/xxxx`, where `xxxx` is the version number. **The lower number is the older data.** Leave `static/`, `version.php`, and the weather zip files in place.
 
 > [!IMPORTANT]
-> You may need to set `version.php` manually to the correct version number based on when you initialized or synced the repo. Occasionally a newer cycle is published while its valid period is still in the future.
+> You may need to set `version.php` manually to the correct version number based on when you initialized or synced the repo. Occasionally a newer cycle is published while its valid period is still in the future. The file contains only the version number, so you can set it with `echo <version> > config/www/regions/version.php`.
 
 ## Project layout
 
@@ -119,10 +127,13 @@ avare-repo/
 ├── Makefile                    # Builds the repo and weather images
 ├── config/
 │   ├── nginx/site-confs/
-│   │   └── default             # Basic nginx site configuration
+│   │   └── default.conf        # Basic nginx site configuration
 │   └── www/                    # Web root served by nginx (created on first run)
-│       └── regions/            # Everything the Avare app downloads: charts + weather/TFR/NEXRAD
-│           └── xxxx/           # One folder per chart version (lower number = older)
+│       └── regions/            # Everything the Avare app downloads
+│           ├── version.php     # Current chart version (just the number)
+│           ├── static/         # Static data zips
+│           ├── xxxx/           # One folder per chart version (lower number = older)
+│           └── *.zip           # Weather / TFR / NEXRAD files, refreshed by avare-wx
 ├── repo/                       # avare-repo image
 │   ├── Dockerfile              # python:3.14-slim + aria2
 │   └── app/
@@ -139,7 +150,7 @@ avare-repo/
 - **Containers not starting / mount errors:** replace `$PWD` in `docker-compose.yml` with an absolute path.
 - **App can't find charts:** confirm the Private Server Address ends in `/regions`.
 - **App says data is outdated or not yet valid:** check `version.php` (see the note above).
-- **Timestamps or update times look off:** set `TZ` to your timezone (see Configuration).
+- **Directory listing times look off:** set `TZ` on the `nginx` service (see Configuration).
 - **Disk filling up:** delete old version folders under `config/www/regions/`.
 
 ## ⚠️ Avare-X is not supported
