@@ -64,9 +64,12 @@ On your phone or tablet:
 1. Open **Menu ► Preferences ► Storage and Downloads ► Private Server Address**
 2. Enter your server address **with `/regions` on the end**:
 
-   ```
-   http://192.168.1.25/regions
-   ```
+ ```
+   http://<your-server>/regions
+```
+
+   Replace `<your-server>` with your server's IP address or hostname, e.g. `http://192.168.1.25/regions`.
+
 
 > [!IMPORTANT]
 > `/regions` is required. It mirrors the path layout of the apps4av server.
