@@ -125,6 +125,7 @@ When a new chart cycle is released:
 avare-repo/
 ├── docker-compose.yml          # Suggested setup: repo, weather updater, nginx
 ├── Makefile                    # Builds the repo and weather images
+├── .dockerignore               # Keeps config/ (chart data) out of the Docker build context
 ├── config/
 │   ├── nginx/site-confs/
 │   │   └── default.conf        # Basic nginx site configuration
@@ -142,7 +143,8 @@ avare-repo/
 └── weather/                    # avare-wx image
     ├── Dockerfile              # python:3.14-slim
     └── app/
-        └── check_weather.py    # Periodic weather / TFR / NEXRAD updates
+        ├── check_weather.py    # Periodic weather / TFR / NEXRAD updates
+        └── requirements.txt    # Python libraries installed at build time
 ```
 
 ## Troubleshooting
