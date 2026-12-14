@@ -9,7 +9,7 @@ services:
     volumes:
       - ./config:/config
     ports:
-      - 80:80
+      - 80:80 # To listen on one address only, use e.g. 192.168.1.25:80:80
     restart: unless-stopped
 
   repo:
