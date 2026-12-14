@@ -20,7 +20,7 @@ Avare normally downloads charts from the public apps4av servers. Running your ow
 - 📥 **Download once, share with every device** on your network
 - 🛫 **Prep offline**: charts stay on your server, so updating tablets at the hangar or FBO is fast
 - 🌦️ **Keep weather fresh**: weather, TFR, and NEXRAD files refresh automatically
-- 🔁 **Stay current hands-free**: new chart cycles are detected and synced on restart
+- 🔁 **Stay current hands-free**: new chart cycles are detected and downloaded automatically
 
 ## How it works
 
@@ -28,7 +28,7 @@ Three containers run together, and all restart automatically unless you stop the
 
 | Container | Role |
 |---|---|
-| `avare-web` | nginx web front end that serves the files (and a browsable directory) |
+| `avare-web` | Read-only nginx web front end that serves the files (and a browsable directory) |
 | `avare-repo` | Checks daily for new chart cycles and downloads the zip files (using `aria2`) |
 | `avare-wx` | Refreshes weather, TFR, and NEXRAD data every 60 minutes by default, downloading only files that changed |
 
@@ -84,7 +84,6 @@ Defaults live in `docker-compose.yml` and the Dockerfiles. Override them with `e
 | `CHECK_INTERVAL_HOURS` | `repo` | `24` | Hours between checks for a new chart cycle |
 | `RETRY_MINUTES` | `repo` | `30` | Minutes to wait before retrying after a failed check or download |
 
-
 Example `docker-compose.override.yml` (service names are `nginx`, `repo`, and `wx`):
 
 ```yaml
@@ -121,7 +120,7 @@ avare-repo/
 ├── .dockerignore               # Keeps config/ (chart data) out of the Docker build context
 ├── config/
 │   ├── nginx/site-confs/
-│   │   └── default.conf        # Basic nginx site configuration
+│   │   └── default.conf        # nginx site config (read-only file server)
 │   └── www/                    # Web root served by nginx (created on first run)
 │       └── regions/            # Everything the Avare app downloads
 │           ├── version.php     # Current chart version (just the number)
@@ -146,9 +145,19 @@ avare-repo/
 - **App can't find charts:** confirm the Private Server Address ends in `/regions`.
 - **App says data is outdated or not yet valid:** check `version.php` (see the note above).
 - **A chart download keeps failing:** watch `docker compose logs -f repo`. Requests time out after 30 seconds and the sync retries every 30 minutes.
+- **Edited `default.conf` and nothing changed:** restart nginx with `docker compose restart nginx`.
 - **Directory listing times look off:** set `TZ` on the `nginx` service (see Configuration).
 - **Weather files look stale:** check `docker compose logs wx`. A failed download keeps the previous file, and the log shows how many files were updated each cycle.
 - **Disk filling up:** delete old version folders under `config/www/regions/`.
+
+## Security
+
+This server is meant for your **local network**.
+
+- It serves plain HTTP with no authentication, and the directory listing is open to anyone who can reach it.
+- nginx only answers `GET` and `HEAD` requests. Temporary download files (`*.part` and `*.aria2`) return 404, although they can still appear in the directory listing while a download is running.
+- Don't port-forward it to the internet. For access away from home, use a VPN such as WireGuard or Tailscale.
+- To listen on one address only, change the port mapping in `docker-compose.yml`, for example `192.168.1.25:80:80`.
 
 ## ⚠️ Avare-X is not supported
 
