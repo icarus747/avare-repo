@@ -29,7 +29,7 @@ Three containers run together, and all restart automatically unless you stop the
 | Container | Role |
 |---|---|
 | `avare-web` | nginx web front end that serves the files (and a browsable directory) |
-| `avare-repo` | Downloads and syncs the master chart zip files (using `aria2`) |
+| `avare-repo` | Checks daily for new chart cycles and downloads the zip files (using `aria2`) |
 | `avare-wx` | Refreshes weather, TFR, and NEXRAD data every 60 minutes by default |
 
 ## Quick start
@@ -81,6 +81,8 @@ Defaults live in `docker-compose.yml` and the Dockerfiles. Override them with `e
 | `INTERVAL_MIN` | `wx` | `60` | Minutes between weather / TFR / NEXRAD updates |
 | `TZ` | `nginx` | `America/Chicago` | Timezone for the directory-listing times. Set this to your own |
 | `REPO` | `repo` | `http://www.apps4av.org/regions/` | Upstream source the charts are synced from |
+| `CHECK_INTERVAL_HOURS` | `repo` | `24` | Hours between checks for a new chart cycle |
+| `RETRY_MINUTES` | `repo` | `30` | Minutes to wait before retrying after a failed check or download |
 
 > [!NOTE]
 > `REPO` only applies to the chart sync. The `wx` service always pulls weather data from apps4av.org.
@@ -104,14 +106,9 @@ An override file is also the right place for anything else unique to your setup,
 
 ## Keeping charts up to date
 
-When a new chart cycle is released:
+`avare-repo` checks for a new chart cycle once a day and downloads it automatically. If a check or download fails, it retries after 30 minutes and resumes partial downloads. To check right away, run `docker compose restart repo`.
 
-1. Restart the containers:
-   ```bash
-   docker compose restart
-   ```
-2. `version_checker.py` looks for new data and syncs it to your server.
-3. Delete the superseded numbered folder at `config/www/regions/xxxx`, where `xxxx` is the version number. **The lower number is the older data.** Leave `static/`, `version.php`, and the weather zip files in place.
+After a new cycle has downloaded, delete the superseded numbered folder at `config/www/regions/xxxx`, where `xxxx` is the version number. **The lower number is the older data.** Leave `static/`, `version.php`, and the weather zip files in place.
 
 > [!IMPORTANT]
 > You may need to set `version.php` manually to the correct version number based on when you initialized or synced the repo. Occasionally a newer cycle is published while its valid period is still in the future. The file contains only the version number, so you can set it with `echo <version> > config/www/regions/version.php`.
@@ -149,6 +146,7 @@ avare-repo/
 - **Containers not starting:** run `docker compose logs` to see which service is failing.
 - **App can't find charts:** confirm the Private Server Address ends in `/regions`.
 - **App says data is outdated or not yet valid:** check `version.php` (see the note above).
+- **A chart download keeps failing:** watch `docker compose logs -f repo`. Requests time out after 30 seconds and the sync retries every 30 minutes.
 - **Directory listing times look off:** set `TZ` on the `nginx` service (see Configuration).
 - **Disk filling up:** delete old version folders under `config/www/regions/`.
 
