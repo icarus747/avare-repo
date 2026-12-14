@@ -30,7 +30,7 @@ Three containers run together, and all restart automatically unless you stop the
 |---|---|
 | `avare-web` | nginx web front end that serves the files (and a browsable directory) |
 | `avare-repo` | Checks daily for new chart cycles and downloads the zip files (using `aria2`) |
-| `avare-wx` | Refreshes weather, TFR, and NEXRAD data every 60 minutes by default |
+| `avare-wx` | Refreshes weather, TFR, and NEXRAD data every 60 minutes by default, downloading only files that changed |
 
 ## Quick start
 
@@ -80,12 +80,10 @@ Defaults live in `docker-compose.yml` and the Dockerfiles. Override them with `e
 |---|---|---|---|
 | `INTERVAL_MIN` | `wx` | `60` | Minutes between weather / TFR / NEXRAD updates |
 | `TZ` | `nginx` | `America/Chicago` | Timezone for the directory-listing times. Set this to your own |
-| `REPO` | `repo` | `http://www.apps4av.org/regions/` | Upstream source the charts are synced from |
+| `REPO` | `repo`, `wx` | `http://www.apps4av.org/regions/` | Upstream source for charts and weather. Set it on both services |
 | `CHECK_INTERVAL_HOURS` | `repo` | `24` | Hours between checks for a new chart cycle |
 | `RETRY_MINUTES` | `repo` | `30` | Minutes to wait before retrying after a failed check or download |
 
-> [!NOTE]
-> `REPO` only applies to the chart sync. The `wx` service always pulls weather data from apps4av.org.
 
 Example `docker-compose.override.yml` (service names are `nginx`, `repo`, and `wx`):
 
@@ -94,6 +92,7 @@ services:
   wx:
     environment:
       - INTERVAL_MIN=30
+      - REPO=http://my-buddys-server/regions/
   nginx:
     environment:
       - TZ=America/New_York
@@ -148,6 +147,7 @@ avare-repo/
 - **App says data is outdated or not yet valid:** check `version.php` (see the note above).
 - **A chart download keeps failing:** watch `docker compose logs -f repo`. Requests time out after 30 seconds and the sync retries every 30 minutes.
 - **Directory listing times look off:** set `TZ` on the `nginx` service (see Configuration).
+- **Weather files look stale:** check `docker compose logs wx`. A failed download keeps the previous file, and the log shows how many files were updated each cycle.
 - **Disk filling up:** delete old version folders under `config/www/regions/`.
 
 ## ⚠️ Avare-X is not supported

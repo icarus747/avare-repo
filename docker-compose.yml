@@ -35,6 +35,7 @@ services:
     image: avare_weather:latest
     environment:
       - INTERVAL_MIN=60 # Minutes between weather pulls (also pulls once at container start)
+      # - REPO=${REPO} # Same value as the repo service, if you sync from a private server
     volumes:
       - ./config/www/regions:/config/www/regions
     restart: unless-stopped
