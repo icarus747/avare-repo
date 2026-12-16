@@ -23,7 +23,7 @@ COPY repo/app/requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy the script into the container
-COPY repo/app/version_checker.py /app/
+COPY repo/app/version_checker.py repo/app/airac.py /app/
 
 # Create a directory for downloads
 RUN mkdir -p /config/www/regions

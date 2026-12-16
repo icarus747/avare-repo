@@ -4,3 +4,4 @@ config/*
 input.txt
 .env
 docker-compose.override.yml
+*.pyc

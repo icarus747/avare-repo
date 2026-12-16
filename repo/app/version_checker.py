@@ -3,6 +3,7 @@ import re
 import subprocess
 import time
 import zipfile
+from datetime import date, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlparse
 
@@ -11,11 +12,17 @@ from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from airac import describe, seconds_until_next_cycle, select_versions
+
 # Configuration (override with environment variables)
 DEFAULT_REPO = "http://www.apps4av.org/regions/"
 BASE_URL = (os.environ.get("REPO") or DEFAULT_REPO).rstrip("/") + "/"
 CHECK_INTERVAL_HOURS = float(os.environ.get("CHECK_INTERVAL_HOURS") or 24)
 RETRY_MINUTES = float(os.environ.get("RETRY_MINUTES") or 30)
+# "valid": version.php holds the cycle that is valid today. "latest": the highest number on the server
+VERSION_POLICY = (os.environ.get("VERSION_POLICY") or "valid").lower()
+# Download the next cycle ahead of time so it is ready the moment it becomes valid
+PREFETCH_NEXT = (os.environ.get("PREFETCH_NEXT") or "true").lower() in ("1", "true", "yes", "on")
 REQUEST_TIMEOUT = (10, 30)  # (connect, read) seconds
 MTIME_SLACK_SECONDS = 2  # tolerance when comparing local and remote timestamps
 
@@ -32,29 +39,32 @@ SESSION.mount("http://", HTTPAdapter(max_retries=_retry))
 SESSION.mount("https://", HTTPAdapter(max_retries=_retry))
 
 
-def get_remote_version():
-    """Scrapes the base URL's directory listing and returns the highest numeric folder name."""
+def get_remote_versions():
+    """Scrapes the base URL's directory listing and returns the numeric folder names, lowest first.
+
+    Returns None if the listing could not be fetched or has no version folders.
+    """
     try:
         response = SESSION.get(BASE_URL, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
     except requests.RequestException as e:
-        print(f"Error fetching remote version: {e}")
+        print(f"Error fetching remote versions: {e}")
         return None
 
     soup = BeautifulSoup(response.text, "html.parser")
-    versions = []
+    versions = set()
     for link in soup.find_all("a"):
         href = link.get("href", "")
         # Take the last path segment so "2411/", "/regions/2411/" and full URLs all work
         name = href.rstrip("/").split("/")[-1]
         if re.fullmatch(r"\d+", name):
-            versions.append(name)
+            versions.add(name)
 
     if not versions:
         print("No numeric version folders found at remote.")
         return None
 
-    return max(versions, key=int)  # compare numerically, return the original folder name
+    return sorted(versions, key=int)
 
 
 def get_local_version():
@@ -281,28 +291,49 @@ def sync_directory(name):
     return download_files_with_aria2(to_download, dest_dir)
 
 
-def check_for_updates():
-    """Checks for a newer chart version and downloads it. Returns False if a retry is needed."""
-    remote_version = get_remote_version()
-    if not remote_version:
-        return False
+def publish_version(version):
+    """Makes sure <version> is fully downloaded and up to date, then points version.php at it.
 
+    Returns False if a retry is needed.
+    """
     local_version = get_local_version()
-    if local_version is not None and int(remote_version) < int(local_version):
+    if VERSION_POLICY == "latest" and local_version is not None and int(version) < int(local_version):
         print("Local version is up-to-date.")
         return True
 
-    if local_version != remote_version:
-        print(f"New version found: {remote_version} (local: {local_version})")
+    if local_version != version:
+        detail = describe(version)
+        print(f"Version {version} is current" + (f" ({detail})" if detail else "")
+              + f"; version.php says {local_version or 'nothing'}.")
 
-    if not sync_directory(remote_version):
-        print(f"Version {remote_version} is not fully downloaded yet.")
+    if not sync_directory(version):
+        print(f"Version {version} is not fully downloaded yet; version.php stays at {local_version}.")
         return False
 
-    check_database_stamp(remote_version)
-    if local_version != remote_version:
-        save_local_version(remote_version)
+    check_database_stamp(version)
+    if local_version != version:
+        save_local_version(version)
     return True
+
+
+def check_for_updates(today=None):
+    """Brings version.php and the chart folders up to date. Returns False if a retry is needed."""
+    today = today or date.today()
+    remote_versions = get_remote_versions()
+    if not remote_versions:
+        return False
+
+    current, upcoming = select_versions(remote_versions, today, VERSION_POLICY, PREFETCH_NEXT)
+    ok = publish_version(current)
+
+    if upcoming:
+        # Best effort: it only has to be finished by the time it becomes valid
+        print(f"Next cycle {upcoming} ({describe(upcoming)}) is already published; downloading it ahead of time.")
+        if sync_directory(upcoming):
+            check_database_stamp(upcoming)
+        else:
+            print(f"{upcoming} is not complete; it will be tried again at the next check.")
+    return ok
 
 
 def check_for_static():
@@ -310,8 +341,13 @@ def check_for_static():
     return sync_directory("static")
 
 
+def format_delay(seconds):
+    return f"{seconds / 3600:.1f} hours" if seconds >= 5400 else f"{seconds / 60:.0f} minutes"
+
+
 def main():
     print(f"****Using {BASE_URL} as source.****")
+    print(f"Version policy: {VERSION_POLICY}; download the next cycle early: {PREFETCH_NEXT}")
     while True:
         try:
             ok = check_for_updates()
@@ -320,12 +356,16 @@ def main():
             print(f"Unexpected error: {e!r}")
             ok = False
 
-        if ok:
-            print(f"Next check in {CHECK_INTERVAL_HOURS:g} hours.")
-            time.sleep(CHECK_INTERVAL_HOURS * 3600)
-        else:
-            print(f"Retrying in {RETRY_MINUTES:g} minutes.")
-            time.sleep(RETRY_MINUTES * 60)
+        delay = CHECK_INTERVAL_HOURS * 3600 if ok else RETRY_MINUTES * 60
+        reason = ""
+        if VERSION_POLICY == "valid":
+            # Wake up just after midnight when the next cycle becomes valid, so version.php switches on time
+            until_next_cycle = seconds_until_next_cycle(datetime.now())
+            if until_next_cycle < delay:
+                delay, reason = until_next_cycle, " (a new cycle becomes valid then)"
+        delay = max(delay, 60)
+        print(("Next check in " if ok else "Retrying in ") + format_delay(delay) + reason + ".")
+        time.sleep(delay)
 
 
 if __name__ == "__main__":
