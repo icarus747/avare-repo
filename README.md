@@ -20,7 +20,7 @@ Avare normally downloads charts from the public apps4av servers. Running your ow
 - 📥 **Download once, share with every device** on your network
 - 🛫 **Prep offline**: charts stay on your server, so updating tablets at the hangar or FBO is fast
 - 🌦️ **Keep weather fresh**: weather, TFR, and NEXRAD files refresh automatically
-- 🔁 **Stay current hands-free**: new chart cycles are detected and downloaded automatically
+- 🔁 **Stay current hands-free**: new chart cycles are detected, downloaded, and switched on the day they become valid
 
 ## How it works
 
@@ -29,12 +29,12 @@ Three containers run together, and all restart automatically unless you stop the
 | Container | Role |
 |---|---|
 | `avare-web` | Read-only nginx web front end that serves the files (and a browsable directory) |
-| `avare-repo` | Checks daily for new chart cycles and downloads the zip files (using `aria2`) |
+| `avare-repo` | Checks daily for new chart cycles, downloads new and changed files (using `aria2`), and points `version.php` at the cycle that is valid today |
 | `avare-wx` | Refreshes weather, TFR, and NEXRAD data every 60 minutes by default, downloading only files that changed |
 
 ## Quick start
 
-**Requirements:** Linux host with [Docker](https://docs.docker.com/engine/install/) and Docker Compose, plus enough disk space for the chart data.
+**Requirements:** Linux host with [Docker](https://docs.docker.com/engine/install/) and Docker Compose, plus enough disk space for the chart data (roughly 15 GB for the `static/` files and 3.5 GB per chart cycle, based on what the server held in December 2026).
 
 ```bash
 # 1. Clone into your Docker projects directory
@@ -79,10 +79,12 @@ Defaults live in `docker-compose.yml` and the Dockerfiles. Override them with `e
 | Variable | Service | Default | Purpose |
 |---|---|---|---|
 | `INTERVAL_MIN` | `wx` | `60` | Minutes between weather / TFR / NEXRAD updates |
-| `TZ` | `nginx` | `America/Chicago` | Timezone for the directory-listing times. Set this to your own |
+| `TZ` | `nginx`, `repo` | `America/Chicago` | Timezone for the directory-listing times (`nginx`) and for the date a new chart cycle becomes valid (`repo`). Set this to your own |
 | `REPO` | `repo`, `wx` | `http://www.apps4av.org/regions/` | Upstream source for charts and weather. Set it on both services |
 | `CHECK_INTERVAL_HOURS` | `repo` | `24` | Hours between checks for a new chart cycle |
 | `RETRY_MINUTES` | `repo` | `30` | Minutes to wait before retrying after a failed check or download |
+| `VERSION_POLICY` | `repo` | `valid` | `valid`: `version.php` names the cycle that is valid today. `latest`: the highest number on the server (the old behavior) |
+| `PREFETCH_NEXT` | `repo` | `true` | Download the next cycle ahead of time so it is ready the moment it becomes valid. Set to `false` to save disk space |
 
 Example `docker-compose.override.yml` (service names are `nginx`, `repo`, and `wx`):
 
@@ -97,6 +99,7 @@ services:
       - TZ=America/New_York
   repo:
     environment:
+      - TZ=America/New_York
       - REPO=http://my-buddys-server/regions/
 ```
 
@@ -104,19 +107,27 @@ An override file is also the right place for anything else unique to your setup,
 
 ## Keeping charts up to date
 
-`avare-repo` checks for a new chart cycle once a day and downloads it automatically. If a check or download fails, it retries after 30 minutes and resumes partial downloads. To check right away, run `docker compose restart repo`.
+Avare publishes a new chart cycle every 28 days, usually two to three weeks before it takes effect. `avare-repo` handles this for you:
 
-After a new cycle has downloaded, delete the superseded numbered folder at `config/www/regions/xxxx`, where `xxxx` is the version number. **The lower number is the older data.** Leave `static/`, `version.php`, and the weather zip files in place.
+- It checks once a day, and retries after 30 minutes if a check or download fails. To check right away, run `docker compose restart repo`.
+- `version.php` always names the cycle that is **valid today**, so the app never downloads data that isn't in effect yet. For example, `2612` is valid from 2026-11-26 until 2026-12-24, and `2613` from 2026-12-24 until 2027-01-21.
+- The next cycle is downloaded ahead of time, and `version.php` switches to it just after midnight (container time) on its first valid day.
+- Only files that are missing or have changed on the server are downloaded. Files are written as `*.part` and renamed when complete, so the app never sees a half-written file, and an interrupted download resumes where it stopped.
+
+After a cycle has expired, delete its numbered folder at `config/www/regions/xxxx`, where `xxxx` is the version number. **The lower number is the older data.** Leave `static/`, `version.php`, and the weather zip files in place.
+
+> [!NOTE]
+> Nothing inside the data files says when they are valid, so the dates are worked out from the version number: `YY` is the year and `NN` the 28-day [AIRAC](https://www.icao.int/airnavigation/airac) cycle within that year. The year rolls over after the last cycle, so `2613` is followed by `2701`.
 
 > [!IMPORTANT]
-> You may need to set `version.php` manually to the correct version number based on when you initialized or synced the repo. Occasionally a newer cycle is published while its valid period is still in the future. The file contains only the version number, so you can set it with `echo <version> > config/www/regions/version.php`.
+> `version.php` is managed by `avare-repo` and reset to the cycle valid today at every check, so editing it by hand won't stick. Set `VERSION_POLICY=latest` if you'd rather it always follow the newest folder on the server.
 
 ## Project layout
 
 ```
 avare-repo/
 ├── docker-compose.yml          # Suggested setup: repo, weather updater, nginx
-├── Makefile                    # Builds the repo and weather images
+├── Makefile                    # Builds the images (make) and runs the unit tests (make test)
 ├── .dockerignore               # Keeps config/ (chart data) out of the Docker build context
 ├── config/
 │   ├── nginx/site-confs/
@@ -130,20 +141,25 @@ avare-repo/
 ├── repo/                       # avare-repo image
 │   ├── Dockerfile              # python:3.14-slim + aria2
 │   └── app/
-│       ├── version_checker.py  # Creates the environment, checks for and syncs new chart versions
+│       ├── version_checker.py  # Checks for new chart cycles, syncs changed files, sets version.php
+│       ├── airac.py            # AIRAC cycle math: which version is valid on a given date
 │       └── requirements.txt    # Python libraries installed at build time
-└── weather/                    # avare-wx image
-    ├── Dockerfile              # python:3.14-slim
-    └── app/
-        ├── check_weather.py    # Periodic weather / TFR / NEXRAD updates
-        └── requirements.txt    # Python libraries installed at build time
+├── weather/                    # avare-wx image
+│   ├── Dockerfile              # python:3.14-slim
+│   └── app/
+│       ├── check_weather.py    # Periodic weather / TFR / NEXRAD updates
+│       └── requirements.txt    # Python libraries installed at build time
+└── tests/
+    └── test_airac.py           # Unit tests for the cycle math (make test)
 ```
 
 ## Troubleshooting
 
 - **Containers not starting:** run `docker compose logs` to see which service is failing.
 - **App can't find charts:** confirm the Private Server Address ends in `/regions`.
-- **App says data is outdated or not yet valid:** check `version.php` (see the note above).
+- **App says data is outdated or not yet valid:** check that the server's date and `TZ` are right, and that `version.php` names the cycle valid today (see Keeping charts up to date).
+- **`version.php` shows an older cycle than expected:** either the newer cycle isn't valid yet, or the current one is still downloading. Check `docker compose logs -f repo`.
+- **Log says `databases.zip is stamped …`:** the `databases.zip` in that folder belongs to a different cycle than its folder name. That's a problem on the upstream server, not with your setup.
 - **A chart download keeps failing:** watch `docker compose logs -f repo`. Requests time out after 30 seconds and the sync retries every 30 minutes.
 - **Edited `default.conf` and nothing changed:** restart nginx with `docker compose restart nginx`.
 - **Directory listing times look off:** set `TZ` on the `nginx` service (see Configuration).
