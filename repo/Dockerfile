@@ -2,34 +2,31 @@ FROM python:3.14-slim
 
 WORKDIR /app
 
-# Set the environment variable for timezone (default to UTC)
+# Default timezone. Override with the TZ environment variable.
 ENV TZ=America/Chicago
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 ARG REPO='http://www.apps4av.org/regions/'
 ENV REPO=$REPO
 
-
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
-# Install aria2 and dependencies
+# Install aria2 (used for the chart downloads)
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends aria2
+    apt-get install -y --no-install-recommends aria2 && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install the Python dependencies (copied first so this layer is cached
+# until requirements.txt changes)
+COPY repo/app/requirements.txt /app/
+RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy the script into the container
-COPY  repo/app/version_checker.py repo/app/requirements.txt /app/
-
-# # Install necessary Python packages
-# RUN pip install requests beautifulsoup4
-# Install the Python dependencies
-RUN python -m venv venv && \
-    . venv/bin/activate && \
-    pip install --upgrade pip && \
-    pip install -r requirements.txt
+COPY repo/app/version_checker.py repo/app/airac.py /app/
 
 # Create a directory for downloads
 RUN mkdir -p /config/www/regions
 
 # Run the script
-CMD ["venv/bin/python", "-u", "version_checker.py"]
+CMD ["python", "-u", "version_checker.py"]
