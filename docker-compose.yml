@@ -10,6 +10,12 @@ services:
       - ./config:/config
     ports:
       - 80:80 # To listen on one address only, use e.g. 192.168.1.25:80:80
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://localhost/ || wget -q -O /dev/null http://localhost/"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     restart: unless-stopped
 
   repo:
@@ -23,6 +29,8 @@ services:
     # docker-compose.override.yml:
     # environment:
     #   - REPO=${REPO}
+    #   - MIN_FREE_GB=10 # Refuse downloads that would leave less than this free
+    #   - HEALTHCHECKS_URL=https://hc-ping.com/your-uuid-here # Optional: ping Healthchecks.io
     volumes:
       - ./config/www/regions:/config/www/regions
     restart: unless-stopped
@@ -36,6 +44,7 @@ services:
     environment:
       - INTERVAL_MIN=60 # Minutes between weather pulls (also pulls once at container start)
       # - REPO=${REPO} # Same value as the repo service, if you sync from a private server
+      # - HEALTHCHECKS_URL=https://hc-ping.com/your-other-uuid # Optional: its own Healthchecks.io check
     volumes:
       - ./config/www/regions:/config/www/regions
     restart: unless-stopped

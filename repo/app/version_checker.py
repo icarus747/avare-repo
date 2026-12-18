@@ -14,6 +14,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from airac import describe, seconds_until_next_cycle, select_versions
+import health
 from housekeeping import dir_size, format_size, free_bytes, has_room, plan_prune
 
 # Configuration (override with environment variables)
@@ -34,6 +35,8 @@ PRUNE = (os.environ.get("PRUNE") or "true").lower() in ("1", "true", "yes", "on"
 PRUNE_KEEP_PREVIOUS = int(os.environ.get("PRUNE_KEEP_PREVIOUS") or 0)
 # Only log what would be deleted
 PRUNE_DRY_RUN = (os.environ.get("PRUNE_DRY_RUN") or "false").lower() in ("1", "true", "yes", "on")
+# Optional Healthchecks.io style URL, pinged when a check starts, succeeds or fails
+HEALTHCHECKS_URL = (os.environ.get("HEALTHCHECKS_URL") or "").strip()
 REQUEST_TIMEOUT = (10, 30)  # (connect, read) seconds
 MTIME_SLACK_SECONDS = 2  # tolerance when comparing local and remote timestamps
 
@@ -48,6 +51,43 @@ SESSION = requests.Session()
 _retry = Retry(total=3, backoff_factor=0.5, status_forcelist=(500, 502, 503, 504))
 SESSION.mount("http://", HTTPAdapter(max_retries=_retry))
 SESSION.mount("https://", HTTPAdapter(max_retries=_retry))
+
+
+# What the Docker healthcheck and the Healthchecks.io ping report (see health.py)
+HEALTH = {"state": "starting", "since": time.time(), "next_check": None, "last_ok": None,
+          "failing_since": None, "version": None, "message": ""}
+PROBLEMS = []  # what went wrong during the current check, in plain words
+
+
+def save_health():
+    try:
+        health.write_status(HEALTH)
+    except OSError as e:  # reporting must never stop the downloads
+        print(f"Could not write the health status file: {e}")
+
+
+def begin_check():
+    PROBLEMS.clear()
+    HEALTH.update(state="checking", since=time.time(), next_check=None)
+    save_health()
+    health.ping(HEALTHCHECKS_URL, "start")
+
+
+def finish_check(ok, delay):
+    """Records the result of a check and when the next one is due."""
+    now = time.time()
+    HEALTH.update(state="sleeping", since=now, next_check=now + delay, last_ok=ok,
+                  version=get_local_version(), message="; ".join(PROBLEMS))
+    if ok:
+        HEALTH["failing_since"] = None
+    elif HEALTH["failing_since"] is None:
+        HEALTH["failing_since"] = now
+    save_health()
+
+    summary = f"version.php {HEALTH['version'] or 'not set'}; {format_size(free_bytes(DOWNLOAD_DIR))} free"
+    if PROBLEMS:
+        summary = "; ".join(PROBLEMS) + "\n" + summary
+    health.ping(HEALTHCHECKS_URL, "" if ok else "fail", summary)
 
 
 def get_remote_versions():
@@ -306,6 +346,7 @@ def make_room(name, needed, unknown=0):
     print(f"NOT ENOUGH DISK SPACE for {name}: {format_size(needed)} to download, {format_size(free)} free, "
           f"{MIN_FREE_GB:g} GB must stay free. Download skipped; free up space or lower MIN_FREE_GB."
           + (f" ({unknown} files of unknown size are not counted.)" if unknown else ""))
+    PROBLEMS.append(f"not enough disk space for {name}")
     return False
 
 
@@ -402,6 +443,7 @@ def publish_version(version):
 
     if not sync_directory(version):
         print(f"Version {version} is not fully downloaded yet; version.php stays at {local_version}.")
+        PROBLEMS.append(f"{version} is not fully downloaded")
         return False
 
     check_database_stamp(version)
@@ -416,6 +458,7 @@ def check_for_updates(today=None):
     print(f"Disk: {format_size(free_bytes(DOWNLOAD_DIR))} free (warning below {MIN_FREE_GB:g} GB).")
     remote_versions = get_remote_versions()
     if not remote_versions:
+        PROBLEMS.append("could not read the version list from the server")
         return False
 
     current, upcoming = select_versions(remote_versions, today, VERSION_POLICY, PREFETCH_NEXT)
@@ -446,14 +489,18 @@ def main():
     print(f"****Using {BASE_URL} as source.****")
     print(f"Version policy: {VERSION_POLICY}; download the next cycle early: {PREFETCH_NEXT}")
     print(f"Keep at least {MIN_FREE_GB:g} GB free; downloads that would eat into it are refused.")
+    print("Healthchecks.io pings: " + ("on" if HEALTHCHECKS_URL else "off (set HEALTHCHECKS_URL to enable)"))
     print(f"Delete expired cycles: {PRUNE}" + (f" (keeping {PRUNE_KEEP_PREVIOUS} older)" if PRUNE and PRUNE_KEEP_PREVIOUS else "")
           + (" [dry run]" if PRUNE and PRUNE_DRY_RUN else ""))
+    save_health()
     while True:
+        begin_check()
         try:
             ok = check_for_updates()
             ok = check_for_static() and ok  # always run both checks
         except Exception as e:  # keep the loop alive whatever goes wrong
             print(f"Unexpected error: {e!r}")
+            PROBLEMS.append(f"unexpected error: {e!r}")
             ok = False
 
         delay = CHECK_INTERVAL_HOURS * 3600 if ok else RETRY_MINUTES * 60
@@ -464,6 +511,7 @@ def main():
             if until_next_cycle < delay:
                 delay, reason = until_next_cycle, " (a new cycle becomes valid then)"
         delay = max(delay, 60)
+        finish_check(ok, delay)
         print(("Next check in " if ok else "Retrying in ") + format_delay(delay) + reason + ".")
         time.sleep(delay)
 

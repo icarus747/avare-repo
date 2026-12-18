@@ -28,5 +28,9 @@ COPY repo/app/*.py /app/
 # Create a directory for downloads
 RUN mkdir -p /config/www/regions
 
+# Unhealthy if the disk is nearly full, a check hangs or is missed, or checks keep failing (see health.py)
+HEALTHCHECK --interval=5m --timeout=15s --start-period=2m --retries=2 \
+    CMD ["python", "/app/health.py"]
+
 # Run the script
 CMD ["python", "-u", "version_checker.py"]
