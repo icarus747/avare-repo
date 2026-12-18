@@ -29,7 +29,7 @@ Three containers run together, and all restart automatically unless you stop the
 | Container | Role |
 |---|---|
 | `avare-web` | Read-only nginx web front end that serves the files (and a browsable directory) |
-| `avare-repo` | Checks daily for new chart cycles, downloads new and changed files (using `aria2`), and points `version.php` at the cycle that is valid today |
+| `avare-repo` | Checks daily for new chart cycles, downloads new and changed files (using `aria2`), points `version.php` at the cycle that is valid today, and deletes cycles that have expired |
 | `avare-wx` | Refreshes weather, TFR, and NEXRAD data every 60 minutes by default, downloading only files that changed |
 
 ## Quick start
@@ -85,6 +85,9 @@ Defaults live in `docker-compose.yml` and the Dockerfiles. Override them with `e
 | `RETRY_MINUTES` | `repo` | `30` | Minutes to wait before retrying after a failed check or download |
 | `VERSION_POLICY` | `repo` | `valid` | `valid`: `version.php` names the cycle that is valid today. `latest`: the highest number on the server (the old behavior) |
 | `PREFETCH_NEXT` | `repo` | `true` | Download the next cycle ahead of time so it is ready the moment it becomes valid. Set to `false` to save disk space |
+| `PRUNE` | `repo` | `true` | Delete chart cycles that have expired (see Keeping charts up to date). Set to `false` to manage old cycles yourself |
+| `PRUNE_KEEP_PREVIOUS` | `repo` | `0` | How many expired cycles to keep as a safety net. `1` keeps the most recent expired cycle |
+| `PRUNE_DRY_RUN` | `repo` | `false` | Only log what would be deleted, without deleting anything. Handy for a first look |
 
 Example `docker-compose.override.yml` (service names are `nginx`, `repo`, and `wx`):
 
@@ -114,7 +117,14 @@ Avare publishes a new chart cycle every 28 days, usually two to three weeks befo
 - The next cycle is downloaded ahead of time, and `version.php` switches to it just after midnight (container time) on its first valid day.
 - Only files that are missing or have changed on the server are downloaded. Files are written as `*.part` and renamed when complete, so the app never sees a half-written file, and an interrupted download resumes where it stopped.
 
-After a cycle has expired, delete its numbered folder at `config/www/regions/xxxx`, where `xxxx` is the version number. **The lower number is the older data.** Leave `static/`, `version.php`, and the weather zip files in place.
+### Automatic cleanup
+
+Once a newer cycle is in place, `avare-repo` deletes the folders of expired cycles (`config/www/regions/xxxx`) so the disk doesn't fill up:
+
+- It runs at the end of every check, and only deletes a folder that is **older than the cycle `version.php` points at**. If a download fails and `version.php` stays on the old cycle, that cycle and everything newer are kept.
+- Only folders named like a cycle (`2612`, `2701`, ...) are ever touched. `static/`, `version.php`, the weather zip files, and anything else you keep there are left alone. Symlinked folders are skipped.
+- Age is judged by the cycle's date, not its number, so `2701` correctly counts as newer than `2613`.
+- Want a look before it deletes anything? Set `PRUNE_DRY_RUN=true`, restart, and read `docker compose logs repo`. Want a safety net? Set `PRUNE_KEEP_PREVIOUS=1`. To manage old cycles yourself, set `PRUNE=false` and delete the older (lower-numbered) folder by hand.
 
 > [!NOTE]
 > Nothing inside the data files says when they are valid, so the dates are worked out from the version number: `YY` is the year and `NN` the 28-day [AIRAC](https://www.icao.int/airnavigation/airac) cycle within that year. The year rolls over after the last cycle, so `2613` is followed by `2701`.
@@ -143,6 +153,7 @@ avare-repo/
 │   └── app/
 │       ├── version_checker.py  # Checks for new chart cycles, syncs changed files, sets version.php
 │       ├── airac.py            # AIRAC cycle math: which version is valid on a given date
+│       ├── housekeeping.py     # Which expired cycles can be deleted
 │       └── requirements.txt    # Python libraries installed at build time
 ├── weather/                    # avare-wx image
 │   ├── Dockerfile              # python:3.14-slim
@@ -150,7 +161,8 @@ avare-repo/
 │       ├── check_weather.py    # Periodic weather / TFR / NEXRAD updates
 │       └── requirements.txt    # Python libraries installed at build time
 └── tests/
-    └── test_airac.py           # Unit tests for the cycle math (make test)
+    ├── test_airac.py           # Unit tests for the cycle math (make test)
+    └── test_housekeeping.py    # Unit tests for the cleanup logic
 ```
 
 ## Troubleshooting
@@ -164,7 +176,7 @@ avare-repo/
 - **Edited `default.conf` and nothing changed:** restart nginx with `docker compose restart nginx`.
 - **Directory listing times look off:** set `TZ` on the `nginx` service (see Configuration).
 - **Weather files look stale:** check `docker compose logs wx`. A failed download keeps the previous file, and the log shows how many files were updated each cycle.
-- **Disk filling up:** delete old version folders under `config/www/regions/`.
+- **Disk filling up:** expired cycles are deleted automatically (check that `PRUNE` isn't `false`, and look for `Deleted expired cycle` in `docker compose logs repo`). Anything else under `config/www/regions/` is yours to clean up.
 
 ## Security
 

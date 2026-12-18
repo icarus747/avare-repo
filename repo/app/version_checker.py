@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 import time
 import zipfile
@@ -13,6 +14,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from airac import describe, seconds_until_next_cycle, select_versions
+from housekeeping import dir_size, format_size, plan_prune
 
 # Configuration (override with environment variables)
 DEFAULT_REPO = "http://www.apps4av.org/regions/"
@@ -23,6 +25,12 @@ RETRY_MINUTES = float(os.environ.get("RETRY_MINUTES") or 30)
 VERSION_POLICY = (os.environ.get("VERSION_POLICY") or "valid").lower()
 # Download the next cycle ahead of time so it is ready the moment it becomes valid
 PREFETCH_NEXT = (os.environ.get("PREFETCH_NEXT") or "true").lower() in ("1", "true", "yes", "on")
+# Delete chart cycles that have expired, once the cycle that replaced them is in place
+PRUNE = (os.environ.get("PRUNE") or "true").lower() in ("1", "true", "yes", "on")
+# How many expired cycles to keep as a safety net (0 = delete every expired cycle)
+PRUNE_KEEP_PREVIOUS = int(os.environ.get("PRUNE_KEEP_PREVIOUS") or 0)
+# Only log what would be deleted
+PRUNE_DRY_RUN = (os.environ.get("PRUNE_DRY_RUN") or "false").lower() in ("1", "true", "yes", "on")
 REQUEST_TIMEOUT = (10, 30)  # (connect, read) seconds
 MTIME_SLACK_SECONDS = 2  # tolerance when comparing local and remote timestamps
 
@@ -291,6 +299,43 @@ def sync_directory(name):
     return download_files_with_aria2(to_download, dest_dir)
 
 
+def prune_old_versions():
+    """Deletes chart cycle folders older than the cycle version.php points at.
+
+    version.php is the reference, not the cycle that should be current: if a download
+    failed and version.php is still on an older cycle, that cycle (and anything newer)
+    is kept. Only folders named like a cycle (YYNN) are ever touched. Returns the
+    names that were deleted (or would be, in a dry run).
+    """
+    if not PRUNE or not os.path.isdir(DOWNLOAD_DIR):
+        return []
+    served = get_local_version()
+    if served is None:
+        return []
+
+    folders = [
+        name for name in os.listdir(DOWNLOAD_DIR)
+        if re.fullmatch(r"\d{4}", name)
+        and os.path.isdir(os.path.join(DOWNLOAD_DIR, name))
+        and not os.path.islink(os.path.join(DOWNLOAD_DIR, name))
+    ]
+    pruned = []
+    for name in plan_prune(folders, served, PRUNE_KEEP_PREVIOUS):
+        path = os.path.join(DOWNLOAD_DIR, name)
+        size = format_size(dir_size(path))
+        if PRUNE_DRY_RUN:
+            print(f"Dry run: would delete expired cycle {name} ({describe(name)}), freeing {size}.")
+        else:
+            try:
+                shutil.rmtree(path)
+            except OSError as e:
+                print(f"Could not delete expired cycle {name}: {e}")
+                continue
+            print(f"Deleted expired cycle {name} ({describe(name)}), freed {size}; version.php is {served}.")
+        pruned.append(name)
+    return pruned
+
+
 def publish_version(version):
     """Makes sure <version> is fully downloaded and up to date, then points version.php at it.
 
@@ -333,6 +378,8 @@ def check_for_updates(today=None):
             check_database_stamp(upcoming)
         else:
             print(f"{upcoming} is not complete; it will be tried again at the next check.")
+
+    prune_old_versions()
     return ok
 
 
@@ -348,6 +395,8 @@ def format_delay(seconds):
 def main():
     print(f"****Using {BASE_URL} as source.****")
     print(f"Version policy: {VERSION_POLICY}; download the next cycle early: {PREFETCH_NEXT}")
+    print(f"Delete expired cycles: {PRUNE}" + (f" (keeping {PRUNE_KEEP_PREVIOUS} older)" if PRUNE and PRUNE_KEEP_PREVIOUS else "")
+          + (" [dry run]" if PRUNE and PRUNE_DRY_RUN else ""))
     while True:
         try:
             ok = check_for_updates()
