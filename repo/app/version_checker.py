@@ -1,70 +1,45 @@
 import os
-import re
-import subprocess
+from glob import glob
 import time
-import zipfile
-from datetime import date, datetime
-from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlparse
-
+import subprocess
 import requests
 from bs4 import BeautifulSoup
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+from yarl import URL
+import re
 
-from airac import describe, seconds_until_next_cycle, select_versions
-
-# Configuration (override with environment variables)
-DEFAULT_REPO = "http://www.apps4av.org/regions/"
-BASE_URL = (os.environ.get("REPO") or DEFAULT_REPO).rstrip("/") + "/"
-CHECK_INTERVAL_HOURS = float(os.environ.get("CHECK_INTERVAL_HOURS") or 24)
-RETRY_MINUTES = float(os.environ.get("RETRY_MINUTES") or 30)
-# "valid": version.php holds the cycle that is valid today. "latest": the highest number on the server
-VERSION_POLICY = (os.environ.get("VERSION_POLICY") or "valid").lower()
-# Download the next cycle ahead of time so it is ready the moment it becomes valid
-PREFETCH_NEXT = (os.environ.get("PREFETCH_NEXT") or "true").lower() in ("1", "true", "yes", "on")
-REQUEST_TIMEOUT = (10, 30)  # (connect, read) seconds
-MTIME_SLACK_SECONDS = 2  # tolerance when comparing local and remote timestamps
-
-# Paths
-DOWNLOAD_DIR = "/config/www/regions"  # Directory for downloading files
-VERSION_FILE = f"{DOWNLOAD_DIR}/version.php"  # Local version file
+# Constants
+VERSION_URL = "http://www.apps4av.org/regions/version.php"
+BASE_URL = URL(os.environ["REPO"])
+CHECK_INTERVAL_DAYS = 30
+VERSION_FILE = "/config/www/regions/version.php"  # Local version file
+STATIC_PATH = "/config/www/regions/static"
 INPUT_FILE = "input.txt"
-
-# One shared session: connection reuse for the many small HEAD requests, plus
-# automatic retries for transient server errors
-SESSION = requests.Session()
-_retry = Retry(total=3, backoff_factor=0.5, status_forcelist=(500, 502, 503, 504))
-SESSION.mount("http://", HTTPAdapter(max_retries=_retry))
-SESSION.mount("https://", HTTPAdapter(max_retries=_retry))
+DOWNLOAD_DIR = "/config/www/regions"  # Directory for downloading files
 
 
-def get_remote_versions():
-    """Scrapes the base URL's directory listing and returns the numeric folder names, lowest first.
-
-    Returns None if the listing could not be fetched or has no version folders.
-    """
+def get_remote_version():
+    """Scrapes the base URL's directory listing and returns the highest numeric folder name."""
     try:
-        response = SESSION.get(BASE_URL, timeout=REQUEST_TIMEOUT)
+        response = requests.get(str(BASE_URL))
         response.raise_for_status()
+        soup = BeautifulSoup(response.text, "html.parser")
+
+        versions = []
+        for link in soup.find_all("a"):
+            href = link.get("href", "")
+            # Take the last path segment so "2411/", "/regions/2411/" and full URLs all work
+            name = href.rstrip("/").split("/")[-1]
+            if re.fullmatch(r"\d+", name):
+                versions.append(name)
+
+        if not versions:
+            print("No numeric version folders found at remote.")
+            return None
+
+        return max(versions, key=int)  # compare numerically, return the original folder name
     except requests.RequestException as e:
-        print(f"Error fetching remote versions: {e}")
+        print(f"Error fetching remote version: {e}")
         return None
-
-    soup = BeautifulSoup(response.text, "html.parser")
-    versions = set()
-    for link in soup.find_all("a"):
-        href = link.get("href", "")
-        # Take the last path segment so "2411/", "/regions/2411/" and full URLs all work
-        name = href.rstrip("/").split("/")[-1]
-        if re.fullmatch(r"\d+", name):
-            versions.add(name)
-
-    if not versions:
-        print("No numeric version folders found at remote.")
-        return None
-
-    return sorted(versions, key=int)
 
 
 def get_local_version():
@@ -77,296 +52,115 @@ def get_local_version():
     return None
 
 
-def save_local_version(version):
-    """Writes the version number to the local version.php file."""
-    os.makedirs(os.path.dirname(VERSION_FILE), exist_ok=True)
-    tmp = VERSION_FILE + ".part"
-    with open(tmp, "w") as f:
-        f.write(version)
-    os.replace(tmp, VERSION_FILE)
-    print(f"Local version file {VERSION_FILE} set to {version}")
-
-
-def fetch_files_from_directory(name):
-    """Scrapes zip and txt file URLs from the remote directory <name>.
-
-    Returns a list of URLs (possibly empty), or None if the listing could not be fetched.
-    """
-    dir_url = f"{BASE_URL}{name}/"
-    try:
-        response = SESSION.get(dir_url, timeout=REQUEST_TIMEOUT)
-        response.raise_for_status()
-    except requests.RequestException as e:
-        print(f"Error fetching files from {dir_url}: {e}")
-        return None
-
-    soup = BeautifulSoup(response.text, "html.parser")
-    files = []
-    for link in soup.find_all("a"):
-        href = link.get("href")
-        if href and href.endswith((".zip", ".txt")):
-            files.append(urljoin(dir_url, href))
-    return files
-
-
-def local_path(dest_dir, url):
-    return os.path.join(dest_dir, os.path.basename(urlparse(url).path))
-
-
-def get_remote_info(url):
-    """Asks the server about a file without downloading it.
-
-    Returns (size, mtime), where either may be None if the server doesn't say,
-    or None if the request failed.
-    """
-    try:
-        response = SESSION.head(url, allow_redirects=True, timeout=REQUEST_TIMEOUT)
-        response.raise_for_status()
-    except requests.RequestException as e:
-        print(f"Error checking {url}: {e}")
-        return None
-
-    length = response.headers.get("Content-Length", "")
-    size = int(length) if length.isdigit() else None
-
-    mtime = None
-    last_modified = response.headers.get("Last-Modified")
-    if last_modified:
-        try:
-            mtime = parsedate_to_datetime(last_modified).timestamp()
-        except (TypeError, ValueError, OverflowError):
-            pass
-    return size, mtime
-
-
-def check_file(dest_dir, url):
-    """Compares the local copy with the server's and returns one of:
-
-    "new"       not downloaded yet
-    "changed"   the server's copy is newer or a different size
-    "current"   the local copy matches
-    "unchecked" the server couldn't be asked, so the local copy is kept
-    """
-    path = local_path(dest_dir, url)
-
-    # An aria2 control file next to the final name is a leftover partial download
-    # from older versions of this script: throw it away and start over
-    if os.path.exists(path + ".aria2"):
-        os.remove(path + ".aria2")
-        if os.path.exists(path):
-            os.remove(path)
-
-    if not os.path.exists(path):
-        return "new"
-
-    info = get_remote_info(url)
-    if info is None:
-        return "unchecked"
-    size, mtime = info
-
-    if size is not None and os.path.getsize(path) != size:
-        return "changed"
-    if mtime is not None and mtime > os.path.getmtime(path) + MTIME_SLACK_SECONDS:
-        return "changed"
-    return "current"
-
-
-def reclaim_part_file(dest_dir, url):
-    """Deals with a leftover <file>.part that has no aria2 control file.
-
-    That is either a finished download that was never renamed (put in place, if
-    its size matches the server's) or junk (deleted so the download starts clean).
-    Returns True if a finished download was recovered.
-    """
-    path = local_path(dest_dir, url)
-    part = path + ".part"
-    if not os.path.exists(part) or os.path.exists(part + ".aria2"):
-        return False
-    info = get_remote_info(url)
-    if info is not None and info[0] is not None and os.path.getsize(part) == info[0]:
-        os.replace(part, path)
-        print(f"Recovered finished download {os.path.basename(path)}")
+def get_local_static():
+    if len(glob(f"{STATIC_PATH}/*.zip")) >= 117:
         return True
-    os.remove(part)
     return False
 
 
-def promote_part_files(urls, dest_dir, aria2_ok):
-    """Renames finished <file>.part files into place. Returns how many were promoted."""
-    promoted = 0
-    for url in urls:
-        path = local_path(dest_dir, url)
-        part = path + ".part"
-        if not os.path.exists(part) or os.path.exists(part + ".aria2"):
-            continue  # not downloaded, or still unfinished (kept so aria2 can resume it)
-        if not aria2_ok:
-            # aria2 reported a problem somewhere: only trust a .part whose size matches the server's
-            info = get_remote_info(url)
-            if info is None or info[0] is None or os.path.getsize(part) != info[0]:
-                continue
-        os.replace(part, path)
-        promoted += 1
-    return promoted
+def save_local_version(version):
+    """Writes the downloaded version number to the local version.php file."""
+    os.makedirs(os.path.dirname(VERSION_FILE), exist_ok=True)
+    with open(VERSION_FILE, "w") as f:
+        f.write(version)
+    print(f"Local version file {VERSION_FILE} set to {version}")
 
 
-def download_files_with_aria2(urls, dest_dir):
-    """Downloads the URLs into dest_dir with aria2c. Returns True if every file arrived.
-
-    Files are written as <name>.part and renamed once complete, so nginx never
-    serves a half-written file and a changed file keeps its old copy until the
-    new one is whole. An interrupted download resumes from its .part file.
-    """
-    pending = [url for url in urls if not reclaim_part_file(dest_dir, url)]
-
-    aria2_ok = True
-    if pending:
-        with open(INPUT_FILE, "w") as f:
-            for url in pending:
-                name = os.path.basename(urlparse(url).path)
-                f.write(f"{url}\n  dir={dest_dir}\n  out={name}.part\n")
-        result = subprocess.run([
-            "aria2c", "-i", INPUT_FILE,
-            "--continue=true",
-            "--allow-overwrite=true",
-            "--auto-file-renaming=false",
-            "--remote-time=true",  # keep the server's timestamp, used for change detection
-        ])
-        aria2_ok = result.returncode == 0
-
-    unfinished = len(pending) - promote_part_files(pending, dest_dir, aria2_ok)
-    if unfinished:
-        print(f"{unfinished} of {len(urls)} files are not finished yet.")
-        return False
-    print(f"Downloaded {len(urls)} files to {dest_dir}")
-    return True
-
-
-def check_database_stamp(version):
-    """Logs a warning if databases.zip inside a version folder is stamped with a different version."""
-    path = os.path.join(DOWNLOAD_DIR, version, "databases.zip")
-    if not os.path.exists(path):
-        return
+def fetch_files_from_directory(version):
+    """Scrapes zip and txt files from the specified version directory."""
+    dir_url = f"{BASE_URL}{version}/"
     try:
-        with zipfile.ZipFile(path) as z:
-            stamp = z.read("databases").decode().split()[0]
-    except (OSError, KeyError, IndexError, UnicodeDecodeError, zipfile.BadZipFile) as e:
-        print(f"{version}: could not read the version stamp in databases.zip ({e!r})")
+        response = requests.get(dir_url)
+        response.raise_for_status()
+        soup = BeautifulSoup(response.text, "html.parser")
+        files = []
+
+        for link in soup.find_all("a"):
+            href = link.get("href")
+            if href and (href.endswith(".zip") or href.endswith(".txt")):
+                full_path = dir_url + href
+                files.append(full_path)
+
+        return files
+    except requests.RequestException as e:
+        print(f"Error fetching files from directory: {e}")
+        return []
+
+
+def save_to_input_file(files):
+    """Saves the list of file URLs to input.txt."""
+    with open(INPUT_FILE, "w") as f:
+        for file_url in files:
+            f.write(file_url + "\n")
+
+
+def download_files_with_aria2(version):
+    """Calls aria2c to download the files listed in input.txt. Returns True on success."""
+    download_path = os.path.join(DOWNLOAD_DIR, version)
+    os.makedirs(download_path, exist_ok=True)
+
+    try:
+        subprocess.run(
+            ["aria2c", "-i", INPUT_FILE, "-d", download_path, "--continue=true"],
+            check=True,
+        )
+        print(f"Downloaded files to {download_path}")
+        return True
+    except subprocess.CalledProcessError as e:
+        print(f"Error running aria2c: {e}")
+        return False
+
+
+def get_local_version():
+    """Reads the locally stored version number, or None if missing/invalid."""
+    if os.path.exists(VERSION_FILE):
+        with open(VERSION_FILE, "r") as f:
+            value = f.read().strip()
+        if value.isdigit():
+            return value
+    return None
+
+
+def check_for_updates():
+    """Main logic for checking and updating files."""
+    remote_version = get_remote_version()
+    if not remote_version:
         return
-    if stamp != version:
-        print(f"WARNING: {version}/databases.zip is stamped {stamp}, not {version}")
 
-
-def sync_directory(name):
-    """Brings the local copy of the remote directory <name> up to date.
-
-    Only files that are missing or that changed on the server are downloaded.
-    Returns True if the local copy is complete afterwards.
-    """
-    files = fetch_files_from_directory(name)
-    if files is None:
-        return False
-    if not files:
-        print(f"No files found in {name}.")
-        return False
-
-    dest_dir = os.path.join(DOWNLOAD_DIR, name)
-    os.makedirs(dest_dir, exist_ok=True)
-
-    counts = {"new": 0, "changed": 0, "current": 0, "unchecked": 0}
-    to_download = []
-    for url in files:
-        status = check_file(dest_dir, url)
-        counts[status] += 1
-        if status in ("new", "changed"):
-            to_download.append(url)
-
-    print(
-        f"{name}: {len(files)} files: {counts['current']} up to date, "
-        f"{counts['new']} new, {counts['changed']} changed"
-        + (f", {counts['unchecked']} could not be checked" if counts["unchecked"] else "")
-        + "."
-    )
-    if not to_download:
-        return True
-    return download_files_with_aria2(to_download, dest_dir)
-
-
-def publish_version(version):
-    """Makes sure <version> is fully downloaded and up to date, then points version.php at it.
-
-    Returns False if a retry is needed.
-    """
     local_version = get_local_version()
-    if VERSION_POLICY == "latest" and local_version is not None and int(version) < int(local_version):
-        print("Local version is up-to-date.")
-        return True
 
-    if local_version != version:
-        detail = describe(version)
-        print(f"Version {version} is current" + (f" ({detail})" if detail else "")
-              + f"; version.php says {local_version or 'nothing'}.")
-
-    if not sync_directory(version):
-        print(f"Version {version} is not fully downloaded yet; version.php stays at {local_version}.")
-        return False
-
-    check_database_stamp(version)
-    if local_version != version:
-        save_local_version(version)
-    return True
-
-
-def check_for_updates(today=None):
-    """Brings version.php and the chart folders up to date. Returns False if a retry is needed."""
-    today = today or date.today()
-    remote_versions = get_remote_versions()
-    if not remote_versions:
-        return False
-
-    current, upcoming = select_versions(remote_versions, today, VERSION_POLICY, PREFETCH_NEXT)
-    ok = publish_version(current)
-
-    if upcoming:
-        # Best effort: it only has to be finished by the time it becomes valid
-        print(f"Next cycle {upcoming} ({describe(upcoming)}) is already published; downloading it ahead of time.")
-        if sync_directory(upcoming):
-            check_database_stamp(upcoming)
+    if local_version is None or int(remote_version) > int(local_version):
+        print(f"New version found: {remote_version} (local: {local_version})")
+        files = fetch_files_from_directory(remote_version)
+        if files:
+            save_to_input_file(files)
+            if download_files_with_aria2(remote_version):
+                save_local_version(remote_version)
+                print(f"Updated input.txt with {len(files)} files and downloaded them.")
+            else:
+                print("Download failed; will retry next check.")
         else:
-            print(f"{upcoming} is not complete; it will be tried again at the next check.")
-    return ok
-
+            print("No files found to update.")
+    else:
+        print("Local version is up-to-date.")
 
 def check_for_static():
-    """Makes sure the static files are present and current. Returns False if a retry is needed."""
-    return sync_directory("static")
-
-
-def format_delay(seconds):
-    return f"{seconds / 3600:.1f} hours" if seconds >= 5400 else f"{seconds / 60:.0f} minutes"
-
-
-def main():
-    print(f"****Using {BASE_URL} as source.****")
-    print(f"Version policy: {VERSION_POLICY}; download the next cycle early: {PREFETCH_NEXT}")
-    while True:
-        try:
-            ok = check_for_updates()
-            ok = check_for_static() and ok  # always run both checks
-        except Exception as e:  # keep the loop alive whatever goes wrong
-            print(f"Unexpected error: {e!r}")
-            ok = False
-
-        delay = CHECK_INTERVAL_HOURS * 3600 if ok else RETRY_MINUTES * 60
-        reason = ""
-        if VERSION_POLICY == "valid":
-            # Wake up just after midnight when the next cycle becomes valid, so version.php switches on time
-            until_next_cycle = seconds_until_next_cycle(datetime.now())
-            if until_next_cycle < delay:
-                delay, reason = until_next_cycle, " (a new cycle becomes valid then)"
-        delay = max(delay, 60)
-        print(("Next check in " if ok else "Retrying in ") + format_delay(delay) + reason + ".")
-        time.sleep(delay)
+    local_static = get_local_static()
+    if not local_static:
+        print("Local static files not found.")
+        files = fetch_files_from_directory("static")
+        if files:
+            save_to_input_file(files)
+            download_files_with_aria2("static")
+        else:
+            print("No files found to update.")
+    else:
+        print("Local static files are up-to-date.")
 
 
 if __name__ == "__main__":
-    main()
+    print(f'****Using {BASE_URL} as source.****')
+    while True:
+        check_for_updates()
+        check_for_static()
+        time.sleep(CHECK_INTERVAL_DAYS * 24 * 60 * 60)
