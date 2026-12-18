@@ -3,9 +3,9 @@ services:
     image: ghcr.io/linuxserver/nginx
     container_name: avare-web
     environment:
-      - PUID=1000
+      - PUID=1000 # User and group the container runs as (see the linuxserver.io nginx docs)
       - PGID=1000
-      - TZ=America/Chicago
+      - TZ=America/Chicago # Timezone for the directory-listing times
     volumes:
       - ./config:/config
     ports:
@@ -24,13 +24,25 @@ services:
       context: ./
       dockerfile: ./repo/Dockerfile
     image: avare_repo:latest
-    # To sync from something other than Avare's repo (like a buddy's private
-    # server), uncomment this and set REPO in a .env file or your
-    # docker-compose.override.yml:
+    # Every setting the script reads is listed here with its default value, so
+    # uncommenting a line doesn't change anything until you edit it. To use one,
+    # uncomment `environment:` and the lines you want (or put them in a
+    # docker-compose.override.yml). The README's Configuration section explains each.
     # environment:
-    #   - REPO=${REPO}
-    #   - MIN_FREE_GB=10 # Refuse downloads that would leave less than this free
-    #   - HEALTHCHECKS_URL=https://hc-ping.com/your-uuid-here # Optional: ping Healthchecks.io
+    #   - TZ=America/Chicago # Timezone; decides the day a new chart cycle becomes valid
+    #   - REPO=${REPO} # Sync from another server (like a buddy's) instead of apps4av.org; set REPO in a .env file
+    #   - CHECK_INTERVAL_HOURS=24 # Hours between checks for a new chart cycle
+    #   - RETRY_MINUTES=30 # Minutes to wait before retrying after a failed check or download
+    #   - VERSION_POLICY=valid # valid = the cycle valid today, latest = the highest number on the server
+    #   - PREFETCH_NEXT=true # Download the next cycle ahead of time (false saves disk space)
+    #   - PRUNE=true # Delete chart cycles that have expired
+    #   - PRUNE_KEEP_PREVIOUS=0 # How many expired cycles to keep as a safety net
+    #   - PRUNE_DRY_RUN=false # Only log what would be deleted
+    #   - MIN_FREE_GB=10 # Refuse downloads that would leave less than this much disk space free
+    #   - HEALTHCHECKS_URL=https://hc-ping.com/your-uuid-here # Optional: ping Healthchecks.io (leave out to turn off)
+    #   - HEALTH_STALL_HOURS=12 # Container is unhealthy if one check runs longer than this
+    #   - HEALTH_FAIL_HOURS=3 # Container is unhealthy if checks keep failing for longer than this
+    #   - HEALTH_FILE=/tmp/avare-health.json # Advanced: where the health status file is kept
     volumes:
       - ./config/www/regions:/config/www/regions
     restart: unless-stopped
@@ -43,8 +55,10 @@ services:
     image: avare_weather:latest
     environment:
       - INTERVAL_MIN=60 # Minutes between weather pulls (also pulls once at container start)
+      # - TZ=America/Chicago # Timezone for the log timestamps
       # - REPO=${REPO} # Same value as the repo service, if you sync from a private server
-      # - HEALTHCHECKS_URL=https://hc-ping.com/your-other-uuid # Optional: its own Healthchecks.io check
+      # - HEALTHCHECKS_URL=https://hc-ping.com/your-other-uuid # Optional: its own Healthchecks.io check (not the repo's)
+      # - HEALTH_FILE=/tmp/wx-health.json # Advanced: where the health status file is kept
     volumes:
       - ./config/www/regions:/config/www/regions
     restart: unless-stopped

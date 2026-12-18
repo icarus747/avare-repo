@@ -82,12 +82,12 @@ On your phone or tablet:
 
 ## Configuration
 
-Defaults live in `docker-compose.yml` and the Dockerfiles. Override them with `environment:` in a `docker-compose.override.yml` (it's git-ignored, so your changes survive updates).
+Defaults live in `docker-compose.yml` and the Dockerfiles. `docker-compose.yml` also lists every setting as a commented-out example with its default value, so you can uncomment what you need. Better still, override them with `environment:` in a `docker-compose.override.yml` (it's git-ignored, so your changes survive updates).
 
 | Variable | Service | Default | Purpose |
 |---|---|---|---|
 | `INTERVAL_MIN` | `wx` | `60` | Minutes between weather / TFR / NEXRAD updates |
-| `TZ` | `nginx`, `repo` | `America/Chicago` | Timezone for the directory-listing times (`nginx`) and for the date a new chart cycle becomes valid (`repo`). Set this to your own |
+| `TZ` | `nginx`, `repo`, `wx` | `America/Chicago` | Timezone for the directory-listing times (`nginx`), the date a new chart cycle becomes valid (`repo`), and log timestamps (`wx`). Set this to your own |
 | `REPO` | `repo`, `wx` | `http://www.apps4av.org/regions/` | Upstream source for charts and weather. Set it on both services |
 | `CHECK_INTERVAL_HOURS` | `repo` | `24` | Hours between checks for a new chart cycle |
 | `RETRY_MINUTES` | `repo` | `30` | Minutes to wait before retrying after a failed check or download |
@@ -96,10 +96,12 @@ Defaults live in `docker-compose.yml` and the Dockerfiles. Override them with `e
 | `HEALTHCHECKS_URL` | `repo`, `wx` | *(empty)* | Optional [Healthchecks.io](https://healthchecks.io) ping URL (see Health monitoring). Each service needs its own URL. Leave empty to turn pings off |
 | `HEALTH_STALL_HOURS` | `repo` | `12` | A single check that runs longer than this makes the container unhealthy |
 | `HEALTH_FAIL_HOURS` | `repo` | `3` | Checks that keep failing for longer than this make the container unhealthy |
+| `HEALTH_FILE` | `repo`, `wx` | `/tmp/avare-health.json` (`repo`), `/tmp/wx-health.json` (`wx`) | Advanced: where the status file behind the Docker health check is kept. There's normally no reason to change it |
 | `MIN_FREE_GB` | `repo` | `10` | Free space (in GB) that must be left over after a download. A download that would eat into it is refused, and the container turns unhealthy if free space drops below it |
 | `PRUNE` | `repo` | `true` | Delete chart cycles that have expired (see Keeping charts up to date). Set to `false` to manage old cycles yourself |
 | `PRUNE_KEEP_PREVIOUS` | `repo` | `0` | How many expired cycles to keep as a safety net. `1` keeps the most recent expired cycle |
 | `PRUNE_DRY_RUN` | `repo` | `false` | Only log what would be deleted, without deleting anything. Handy for a first look |
+| `PUID`, `PGID` | `nginx` | `1000` | User and group nginx runs as, so it can read your `config/` folder. These belong to the [linuxserver.io nginx image](https://docs.linuxserver.io/images/docker-nginx/), not to avare-repo |
 
 Example `docker-compose.override.yml` (service names are `nginx`, `repo`, and `wx`):
 
@@ -220,7 +222,8 @@ avare-repo/
 └── tests/
     ├── test_airac.py           # Unit tests for the cycle math (make test)
     ├── test_housekeeping.py    # Unit tests for the cleanup and disk space logic
-    └── test_health.py          # Unit tests for the health checks
+    ├── test_health.py          # Unit tests for the health checks
+    └── test_config_docs.py     # Fails if a setting isn't documented in the README and docker-compose.yml
 ```
 
 ## Troubleshooting
