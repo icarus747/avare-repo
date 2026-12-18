@@ -34,7 +34,7 @@ Three containers run together, and all restart automatically unless you stop the
 
 ## Quick start
 
-**Requirements:** Linux host with [Docker](https://docs.docker.com/engine/install/) and Docker Compose, plus enough disk space for the chart data (roughly 15 GB for the `static/` files and 3.5 GB per chart cycle, based on what the server held in December 2026).
+**Requirements:** Linux host with [Docker](https://docs.docker.com/engine/install/) and Docker Compose, plus enough disk space for the chart data: roughly 15 GB for the `static/` files and 3.5 GB per chart cycle (based on what the server held in December 2026). Two cycles are on disk at once, the current one and the prefetched next one, so plan on about 25 GB plus some spare room (see Disk space).
 
 ```bash
 # 1. Clone into your Docker projects directory
@@ -85,6 +85,7 @@ Defaults live in `docker-compose.yml` and the Dockerfiles. Override them with `e
 | `RETRY_MINUTES` | `repo` | `30` | Minutes to wait before retrying after a failed check or download |
 | `VERSION_POLICY` | `repo` | `valid` | `valid`: `version.php` names the cycle that is valid today. `latest`: the highest number on the server (the old behavior) |
 | `PREFETCH_NEXT` | `repo` | `true` | Download the next cycle ahead of time so it is ready the moment it becomes valid. Set to `false` to save disk space |
+| `MIN_FREE_GB` | `repo` | `10` | Free space (in GB) that must be left over after a download. A download that would eat into it is refused |
 | `PRUNE` | `repo` | `true` | Delete chart cycles that have expired (see Keeping charts up to date). Set to `false` to manage old cycles yourself |
 | `PRUNE_KEEP_PREVIOUS` | `repo` | `0` | How many expired cycles to keep as a safety net. `1` keeps the most recent expired cycle |
 | `PRUNE_DRY_RUN` | `repo` | `false` | Only log what would be deleted, without deleting anything. Handy for a first look |
@@ -132,6 +133,18 @@ Once a newer cycle is in place, `avare-repo` deletes the folders of expired cycl
 > [!IMPORTANT]
 > `version.php` is managed by `avare-repo` and reset to the cycle valid today at every check, so editing it by hand won't stick. Set `VERSION_POLICY=latest` if you'd rather it always follow the newest folder on the server.
 
+### Disk space
+
+Before downloading a cycle (or `static/`), `avare-repo` asks the server how big the new and changed files are and checks that they fit with `MIN_FREE_GB` to spare:
+
+- If they don't fit, it first deletes expired cycles (unless `PRUNE=false`) and checks again.
+- If there still isn't room, it **skips the download** instead of filling the disk, and logs `NOT ENOUGH DISK SPACE`. What is already downloaded and being served is never touched. The check is repeated every 30 minutes, so freeing some space is all it takes to continue.
+- The free space is logged at the start of every check, e.g. `Disk: 62.4 GB free (warning below 10 GB)`.
+- A cycle that is prefetched ahead of time is only a best effort. If it doesn't fit, it is skipped with the same message and retried at the next check.
+
+> [!NOTE]
+> When a new cycle becomes valid, the cycle it replaces is still being served until the new one is complete, so the disk has to hold both for a while. Space is only freed once `version.php` has switched and the old cycle has expired.
+
 ## Project layout
 
 ```
@@ -176,6 +189,7 @@ avare-repo/
 - **Edited `default.conf` and nothing changed:** restart nginx with `docker compose restart nginx`.
 - **Directory listing times look off:** set `TZ` on the `nginx` service (see Configuration).
 - **Weather files look stale:** check `docker compose logs wx`. A failed download keeps the previous file, and the log shows how many files were updated each cycle.
+- **Log says `NOT ENOUGH DISK SPACE`:** the download would leave less than `MIN_FREE_GB` free. Free up space on the disk that holds `config/www/regions/`, or lower `MIN_FREE_GB` if you know the disk is big enough. The next check (within 30 minutes) picks up where it left off.
 - **Disk filling up:** expired cycles are deleted automatically (check that `PRUNE` isn't `false`, and look for `Deleted expired cycle` in `docker compose logs repo`). Anything else under `config/www/regions/` is yours to clean up.
 
 ## Security

@@ -54,8 +54,16 @@ def dir_size(path):
 
 
 def free_bytes(path):
-    """Free space in bytes on the filesystem that holds path."""
+    """Free space in bytes on the filesystem that holds path (or its nearest existing parent)."""
+    path = os.path.abspath(path)
+    while not os.path.exists(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
     return shutil.disk_usage(path).free
+
+
+def has_room(free, needed, reserve):
+    """True if downloading `needed` bytes still leaves at least `reserve` bytes free."""
+    return free - needed >= reserve
 
 
 def format_size(size):

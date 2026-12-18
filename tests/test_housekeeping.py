@@ -41,6 +41,21 @@ class PlanPrune(unittest.TestCase):
             self.assertEqual(housekeeping.plan_prune(["2611", "2612"], served), [], served)
 
 
+class HasRoom(unittest.TestCase):
+    GB = 1024 ** 3
+
+    def test_download_must_leave_the_reserve_free(self):
+        self.assertTrue(housekeeping.has_room(100 * self.GB, 50 * self.GB, 10 * self.GB))
+        self.assertTrue(housekeeping.has_room(60 * self.GB, 50 * self.GB, 10 * self.GB))  # exactly the reserve
+        self.assertFalse(housekeeping.has_room(59 * self.GB, 50 * self.GB, 10 * self.GB))
+        self.assertFalse(housekeeping.has_room(5 * self.GB, 0, 10 * self.GB))  # already below the reserve
+        self.assertTrue(housekeeping.has_room(5 * self.GB, 0, 0))
+
+    def test_free_bytes_of_a_folder_that_does_not_exist_yet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertGreater(housekeeping.free_bytes(os.path.join(tmp, "not", "there", "yet")), 0)
+
+
 class FormatSize(unittest.TestCase):
     def test_sizes(self):
         self.assertEqual(housekeeping.format_size(0), "0 B")
@@ -121,6 +136,87 @@ class PruneOldVersions(unittest.TestCase):
             self.assertTrue(os.path.islink(os.path.join(self.dir, "2610")))
         finally:
             os.rmdir(outside)
+
+
+@unittest.skipIf(version_checker is None, "requests / beautifulsoup4 not installed")
+class DiskSpaceCheck(unittest.TestCase):
+    GB = 1024 ** 3
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.names = ("DOWNLOAD_DIR", "VERSION_FILE", "PRUNE", "PRUNE_KEEP_PREVIOUS", "PRUNE_DRY_RUN",
+                      "MIN_FREE_BYTES", "MIN_FREE_GB", "free_bytes", "get_remote_info")
+        self.saved = {name: getattr(version_checker, name) for name in self.names}
+        v = version_checker
+        v.DOWNLOAD_DIR = self.tmp.name
+        v.VERSION_FILE = os.path.join(self.tmp.name, "version.php")
+        v.PRUNE, v.PRUNE_KEEP_PREVIOUS, v.PRUNE_DRY_RUN = True, 0, False
+        v.MIN_FREE_GB, v.MIN_FREE_BYTES = 10, 10 * self.GB
+        self.free = 100 * self.GB
+        v.free_bytes = lambda path: self.free
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            setattr(version_checker, name, value)
+        self.tmp.cleanup()
+
+    def make_room(self, needed, unknown=0):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = version_checker.make_room("2613", needed, unknown)
+        return result, out.getvalue()
+
+    def test_enough_room(self):
+        result, out = self.make_room(50 * self.GB)
+        self.assertTrue(result)
+        self.assertEqual(out, "")
+
+    def test_refuses_when_the_reserve_would_be_eaten(self):
+        result, out = self.make_room(95 * self.GB, unknown=2)
+        self.assertFalse(result)
+        self.assertIn("NOT ENOUGH DISK SPACE for 2613", out)
+        self.assertIn("2 files of unknown size", out)
+
+    def test_expired_cycles_are_deleted_to_make_room(self):
+        # 2611 is expired (version.php is on 2612); deleting it frees what the new cycle needs
+        for name in ("2611", "2612"):
+            os.makedirs(os.path.join(self.tmp.name, name))
+        with open(version_checker.VERSION_FILE, "w") as f:
+            f.write("2612")
+        self.free = 20 * self.GB
+        real_rmtree = version_checker.shutil.rmtree
+
+        def rmtree(path):
+            real_rmtree(path)
+            self.free += 30 * self.GB
+
+        version_checker.shutil.rmtree = rmtree
+        try:
+            result, out = self.make_room(35 * self.GB)
+        finally:
+            version_checker.shutil.rmtree = real_rmtree
+        self.assertTrue(result)
+        self.assertIn("Deleted expired cycle 2611", out)
+        self.assertEqual(sorted(os.listdir(self.tmp.name)), ["2612", "version.php"])
+
+    def test_the_cycle_being_served_is_never_deleted_to_make_room(self):
+        os.makedirs(os.path.join(self.tmp.name, "2612"))
+        with open(version_checker.VERSION_FILE, "w") as f:
+            f.write("2612")
+        self.free = 20 * self.GB
+        result, _ = self.make_room(35 * self.GB)
+        self.assertFalse(result)
+        self.assertTrue(os.path.isdir(os.path.join(self.tmp.name, "2612")))
+
+    def test_bytes_needed_counts_partial_downloads_and_unknown_sizes(self):
+        dest = os.path.join(self.tmp.name, "2613")
+        os.makedirs(dest)
+        with open(os.path.join(dest, "b.zip.part"), "wb") as f:
+            f.write(b"x" * 400)
+        sizes = {"http://s/2613/a.zip": (1000, None), "http://s/2613/b.zip": (1000, None),
+                 "http://s/2613/c.zip": (None, None), "http://s/2613/d.zip": None}
+        version_checker.get_remote_info = sizes.get
+        self.assertEqual(version_checker.bytes_needed(list(sizes), dest), (1600, 2))
 
 
 if __name__ == "__main__":

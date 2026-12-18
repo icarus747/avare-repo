@@ -14,7 +14,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from airac import describe, seconds_until_next_cycle, select_versions
-from housekeeping import dir_size, format_size, plan_prune
+from housekeeping import dir_size, format_size, free_bytes, has_room, plan_prune
 
 # Configuration (override with environment variables)
 DEFAULT_REPO = "http://www.apps4av.org/regions/"
@@ -25,6 +25,9 @@ RETRY_MINUTES = float(os.environ.get("RETRY_MINUTES") or 30)
 VERSION_POLICY = (os.environ.get("VERSION_POLICY") or "valid").lower()
 # Download the next cycle ahead of time so it is ready the moment it becomes valid
 PREFETCH_NEXT = (os.environ.get("PREFETCH_NEXT") or "true").lower() in ("1", "true", "yes", "on")
+# Free space (in GB) that must be left over after a download. A download that would eat into it is refused
+MIN_FREE_GB = float(os.environ.get("MIN_FREE_GB") or 10)
+MIN_FREE_BYTES = int(MIN_FREE_GB * 1024 ** 3)
 # Delete chart cycles that have expired, once the cycle that replaced them is in place
 PRUNE = (os.environ.get("PRUNE") or "true").lower() in ("1", "true", "yes", "on")
 # How many expired cycles to keep as a safety net (0 = delete every expired cycle)
@@ -264,6 +267,48 @@ def check_database_stamp(version):
         print(f"WARNING: {version}/databases.zip is stamped {stamp}, not {version}")
 
 
+def bytes_needed(urls, dest_dir):
+    """Asks the server how big the files are. Returns (bytes still to download, files of unknown size).
+
+    A leftover .part file counts as already downloaded, since aria2 resumes it. A changed
+    file keeps its old copy until the new one is whole, so it counts in full.
+    """
+    needed = unknown = 0
+    for url in urls:
+        info = get_remote_info(url)
+        if info is None or info[0] is None:
+            unknown += 1
+            continue
+        part = local_path(dest_dir, url) + ".part"
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        needed += max(info[0] - have, 0)
+    return needed, unknown
+
+
+def make_room(name, needed, unknown=0):
+    """Makes sure `needed` bytes fit with MIN_FREE_GB to spare, pruning expired cycles if that helps.
+
+    Returns False (and says why) if they don't fit, so the download is skipped instead of
+    filling the disk. Whatever is already downloaded and served stays untouched.
+    """
+    free = free_bytes(DOWNLOAD_DIR)
+    if has_room(free, needed, MIN_FREE_BYTES):
+        return True
+
+    print(f"{name}: needs {format_size(needed)} but only {format_size(free)} is free "
+          f"(keeping {MIN_FREE_GB:g} GB spare).")
+    if PRUNE and prune_old_versions():
+        free = free_bytes(DOWNLOAD_DIR)
+        if has_room(free, needed, MIN_FREE_BYTES):
+            print(f"{name}: enough room after deleting expired cycles ({format_size(free)} free).")
+            return True
+
+    print(f"NOT ENOUGH DISK SPACE for {name}: {format_size(needed)} to download, {format_size(free)} free, "
+          f"{MIN_FREE_GB:g} GB must stay free. Download skipped; free up space or lower MIN_FREE_GB."
+          + (f" ({unknown} files of unknown size are not counted.)" if unknown else ""))
+    return False
+
+
 def sync_directory(name):
     """Brings the local copy of the remote directory <name> up to date.
 
@@ -296,6 +341,10 @@ def sync_directory(name):
     )
     if not to_download:
         return True
+    needed, unknown = bytes_needed(to_download, dest_dir)
+    if not make_room(name, needed, unknown):
+        return False
+    print(f"{name}: downloading {format_size(needed)}; {format_size(free_bytes(DOWNLOAD_DIR))} free before the download.")
     return download_files_with_aria2(to_download, dest_dir)
 
 
@@ -364,6 +413,7 @@ def publish_version(version):
 def check_for_updates(today=None):
     """Brings version.php and the chart folders up to date. Returns False if a retry is needed."""
     today = today or date.today()
+    print(f"Disk: {format_size(free_bytes(DOWNLOAD_DIR))} free (warning below {MIN_FREE_GB:g} GB).")
     remote_versions = get_remote_versions()
     if not remote_versions:
         return False
@@ -395,6 +445,7 @@ def format_delay(seconds):
 def main():
     print(f"****Using {BASE_URL} as source.****")
     print(f"Version policy: {VERSION_POLICY}; download the next cycle early: {PREFETCH_NEXT}")
+    print(f"Keep at least {MIN_FREE_GB:g} GB free; downloads that would eat into it are refused.")
     print(f"Delete expired cycles: {PRUNE}" + (f" (keeping {PRUNE_KEEP_PREVIOUS} older)" if PRUNE and PRUNE_KEEP_PREVIOUS else "")
           + (" [dry run]" if PRUNE and PRUNE_DRY_RUN else ""))
     while True:
