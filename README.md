@@ -20,7 +20,8 @@ Avare normally downloads charts from the public apps4av servers. Running your ow
 - 📥 **Download once, share with every device** on your network
 - 🛫 **Prep offline**: charts stay on your server, so updating tablets at the hangar or FBO is fast
 - 🌦️ **Keep weather fresh**: weather, TFR, and NEXRAD files refresh automatically
-- 🔁 **Stay current hands-free**: new chart cycles are detected and synced on restart
+- 🔁 **Stay current hands-free**: new chart cycles are detected, downloaded, and switched on the day they become valid
+- 🩺 **Know when something breaks**: built-in Docker health checks, a disk space guard, and optional [Healthchecks.io](https://healthchecks.io) alerts
 
 ## How it works
 
@@ -28,13 +29,13 @@ Three containers run together:
 
 | Container | Role |
 |---|---|
-| `nginx` | Web front end that serves the files (and a browsable directory) |
-| `avare-repo` | Downloads and syncs the master chart zip files (using `aria2`) |
-| `avare-wx` | Refreshes weather, TFR, and NEXRAD data every 60 minutes by default |
+| `avare-web` | Read-only nginx web front end that serves the files (and a browsable directory) |
+| `avare-repo` | Checks daily for new chart cycles, downloads new and changed files (using `aria2`), points `version.php` at the cycle that is valid today, and deletes cycles that have expired |
+| `avare-wx` | Refreshes weather, TFR, and NEXRAD data every 60 minutes by default, downloading only files that changed |
 
 ## Quick start
 
-**Requirements:** Linux host with [Docker](https://docs.docker.com/engine/install/) and Docker Compose, plus enough disk space for the chart data.
+**Requirements:** Linux host with [Docker](https://docs.docker.com/engine/install/) and Docker Compose, plus enough disk space for the chart data: roughly 15 GB for the `static/` files and 3.5 GB per chart cycle (based on what the server held in December 2026). Two cycles are on disk at once, the current one and the prefetched next one, so plan on about 25 GB plus some spare room (see Disk space).
 
 ```bash
 # 1. Clone into your Docker projects directory
@@ -55,6 +56,13 @@ docker compose logs -f
 > The compose file uses `$PWD` for volume paths. Some systems need an absolute path instead. If you see mount errors, replace `$PWD` with the full path to the cloned directory.
 
 When it finishes, browse to `http://<your-server>/` to see the file listing.
+
+To update later, pull the new code and **rebuild**. `docker compose up -d` on its own reuses the images you already have, so changes to the scripts don't take effect:
+
+```bash
+git pull
+docker compose up -d --build
+```
 
 ## Connect the Avare app
 
@@ -77,13 +85,26 @@ On your phone or tablet:
 
 ## Configuration
 
-Defaults are set in the Dockerfiles. Override them with `environment:` (or `build.args:`) in a `docker-compose.override.yml`.
+Defaults live in `docker-compose.yml` and the Dockerfiles. `docker-compose.yml` also lists every setting as a commented-out example with its default value, so you can uncomment what you need. Better still, override them with `environment:` in a `docker-compose.override.yml` (it's git-ignored, so your changes survive updates).
 
 | Variable | Used by | Default | Purpose |
 |---|---|---|---|
-| `INTERVAL_MIN` | `avare-wx` | `60` | Minutes between weather / TFR / NEXRAD updates |
-| `TZ` | both | `America/Chicago` | Container timezone. Set this to your own |
-| `REPO` | `avare-repo` | `http://www.apps4av.org/regions/` | Upstream source the charts are synced from |
+| `INTERVAL_MIN` | `wx` | `60` | Minutes between weather / TFR / NEXRAD updates |
+| `TZ` | `nginx`, `repo`, `wx` | `America/Chicago` | Timezone for the directory-listing times (`nginx`), the date a new chart cycle becomes valid (`repo`), and log timestamps (`wx`). Set this to your own |
+| `REPO` | `repo`, `wx` | `http://www.apps4av.org/regions/` | Upstream source for charts and weather. Set it on both services |
+| `CHECK_INTERVAL_HOURS` | `repo` | `24` | Hours between checks for a new chart cycle |
+| `RETRY_MINUTES` | `repo` | `30` | Minutes to wait before retrying after a failed check or download |
+| `VERSION_POLICY` | `repo` | `valid` | `valid`: `version.php` names the cycle that is valid today. `latest`: the highest number on the server (the old behavior) |
+| `PREFETCH_NEXT` | `repo` | `true` | Download the next cycle ahead of time so it is ready the moment it becomes valid. Set to `false` to save disk space |
+| `HEALTHCHECKS_URL` | `repo`, `wx` | *(empty)* | Optional [Healthchecks.io](https://healthchecks.io) ping URL (see Health monitoring). Each service needs its own URL. Leave empty to turn pings off |
+| `HEALTH_STALL_HOURS` | `repo` | `12` | A single check that runs longer than this makes the container unhealthy |
+| `HEALTH_FAIL_HOURS` | `repo` | `3` | Checks that keep failing for longer than this make the container unhealthy |
+| `HEALTH_FILE` | `repo`, `wx` | `/tmp/avare-health.json` (`repo`), `/tmp/wx-health.json` (`wx`) | Advanced: where the status file behind the Docker health check is kept. There's normally no reason to change it |
+| `MIN_FREE_GB` | `repo` | `10` | Free space (in GB) that must be left over after a download. A download that would eat into it is refused, and the container turns unhealthy if free space drops below it |
+| `PRUNE` | `repo` | `true` | Delete chart cycles that have expired (see Keeping charts up to date). Set to `false` to manage old cycles yourself |
+| `PRUNE_KEEP_PREVIOUS` | `repo` | `0` | How many expired cycles to keep as a safety net. `1` keeps the most recent expired cycle |
+| `PRUNE_DRY_RUN` | `repo` | `false` | Only log what would be deleted, without deleting anything. Handy for a first look |
+| `PUID`, `PGID` | `nginx` | `1000` | User and group nginx runs as, so it can read your `config/` folder. These belong to the [linuxserver.io nginx image](https://docs.linuxserver.io/images/docker-nginx/), not to avare-repo |
 
 Example `docker-compose.override.yml`:
 
@@ -99,7 +120,21 @@ An override file is also the right place for anything else unique to your setup,
 
 ## Keeping charts up to date
 
-When a new chart cycle is released:
+Avare publishes a new chart cycle every 28 days, usually two to three weeks before it takes effect. `avare-repo` handles this for you:
+
+- It checks once a day, and retries after 30 minutes if a check or download fails. To check right away, run `docker compose restart repo`.
+- `version.php` always names the cycle that is **valid today**, so the app never downloads data that isn't in effect yet. For example, `2612` is valid from 2026-11-26 until 2026-12-24, and `2613` from 2026-12-24 until 2027-01-21.
+- The next cycle is downloaded ahead of time, and `version.php` switches to it just after midnight (container time) on its first valid day.
+- Only files that are missing or have changed on the server are downloaded. Files are written as `*.part` and renamed when complete, so the app never sees a half-written file, and an interrupted download resumes where it stopped.
+
+### Automatic cleanup
+
+Once a newer cycle is in place, `avare-repo` deletes the folders of expired cycles (`config/www/regions/xxxx`) so the disk doesn't fill up:
+
+- It runs at the end of every check, and only deletes a folder that is **older than the cycle `version.php` points at**. If a download fails and `version.php` stays on the old cycle, that cycle and everything newer are kept.
+- Only folders named like a cycle (`2612`, `2701`, ...) are ever touched. `static/`, `version.php`, the weather zip files, and anything else you keep there are left alone. Symlinked folders are skipped.
+- Age is judged by the cycle's date, not its number, so `2701` correctly counts as newer than `2613`.
+- Want a look before it deletes anything? Set `PRUNE_DRY_RUN=true`, restart, and read `docker compose logs repo`. Want a safety net? Set `PRUNE_KEEP_PREVIOUS=1`. To manage old cycles yourself, set `PRUNE=false` and delete the older (lower-numbered) folder by hand.
 
 1. Restart the containers:
    ```bash
@@ -110,6 +145,50 @@ When a new chart cycle is released:
 
 > [!IMPORTANT]
 > You may need to set `version.php` manually to the correct version number based on when you initialized or synced the repo. Occasionally a newer cycle is published while its valid period is still in the future.
+
+### Disk space
+
+Before downloading a cycle (or `static/`), `avare-repo` asks the server how big the new and changed files are and checks that they fit with `MIN_FREE_GB` to spare:
+
+- If they don't fit, it first deletes expired cycles (unless `PRUNE=false`) and checks again.
+- If there still isn't room, it **skips the download** instead of filling the disk, and logs `NOT ENOUGH DISK SPACE`. What is already downloaded and being served is never touched. The check is repeated every 30 minutes, so freeing some space is all it takes to continue.
+- The free space is logged at the start of every check, e.g. `Disk: 62.4 GB free (warning below 10 GB)`.
+- A cycle that is prefetched ahead of time is only a best effort. If it doesn't fit, it is skipped with the same message and retried at the next check.
+
+> [!NOTE]
+> When a new cycle becomes valid, the cycle it replaces is still being served until the new one is complete, so the disk has to hold both for a while. Space is only freed once `version.php` has switched and the old cycle has expired.
+
+## Health monitoring
+
+All three containers report their health to Docker. Run `docker compose ps` and look for `(healthy)` next to each one, or `docker inspect --format '{{json .State.Health}}' avare-repo` for the last results.
+
+| Container | Healthy while |
+|---|---|
+| `avare-web` | nginx answers a request on port 80 |
+| `avare-repo` | free disk space is at least `MIN_FREE_GB`, no single check has run longer than `HEALTH_STALL_HOURS`, the daily check isn't overdue, and checks haven't been failing for more than `HEALTH_FAIL_HOURS` |
+| `avare-wx` | a weather update succeeded within the last three `INTERVAL_MIN` periods (plus 10 minutes) |
+
+The reason for an unhealthy container shows up in `docker inspect` and in the `Output` field above, e.g. `checks have been failing for 3.5 h: not enough disk space for 2613`. A container being unhealthy does not restart it, since restarting wouldn't fix a full disk or an unreachable server; it's there so monitoring tools (Portainer, Uptime Kuma's Docker monitor, `docker ps`) can tell you.
+
+### Alerts with Healthchecks.io
+
+Docker only knows about a problem while the host is up. To get an alert when the whole server is down, or a container stopped reporting, point each service at a [Healthchecks.io](https://healthchecks.io) check (the hosted free tier works, and so does a self-hosted instance):
+
+1. Create one check for `avare-repo`: **Period** 1 day, **Grace time** 12 hours (a big first download can take a while).
+2. Create a second check for `avare-wx`: **Period** equal to `INTERVAL_MIN` (1 hour by default), **Grace time** 1 hour.
+3. Add each check's ping URL to your `docker-compose.override.yml`, then run `docker compose up -d`:
+
+   ```yaml
+   services:
+     repo:
+       environment:
+         - HEALTHCHECKS_URL=https://hc-ping.com/your-repo-uuid
+     wx:
+       environment:
+         - HEALTHCHECKS_URL=https://hc-ping.com/your-wx-uuid
+   ```
+
+Each service pings `/start` when a check begins, the plain URL when it succeeds, and `/fail` when it doesn't (with a short reason, such as `not enough disk space for 2613`, as the message). A failed ping never interrupts the downloads. The ping URLs are Healthchecks.io's format; other monitors may not accept them as they are.
 
 ## Project layout
 
@@ -124,23 +203,40 @@ avare-repo/
 │       └── regions/            # Everything the Avare app downloads: charts + weather/TFR/NEXRAD
 │           └── xxxx/           # One folder per chart version (lower number = older)
 ├── repo/                       # avare-repo image
-│   ├── Dockerfile              # python:3.14-slim + aria2
+│   ├── Dockerfile              # python:3.14-slim + aria2, with a health check
 │   └── app/
-│       ├── version_checker.py  # Creates the environment, checks for and syncs new chart versions
+│       ├── version_checker.py  # Checks for new chart cycles, syncs changed files, sets version.php
+│       ├── airac.py            # AIRAC cycle math: which version is valid on a given date
+│       ├── housekeeping.py     # Which expired cycles can be deleted, free disk space maths
+│       ├── health.py           # Health status file, Docker HEALTHCHECK, Healthchecks.io pings
 │       └── requirements.txt    # Python libraries installed at build time
-└── weather/                    # avare-wx image
-    ├── Dockerfile              # python:3.14-slim
-    └── app/
-        └── check_weather.py    # Periodic weather / TFR / NEXRAD updates
+├── weather/                    # avare-wx image
+│   ├── Dockerfile              # python:3.14-slim, with a health check
+│   └── app/
+│       ├── check_weather.py    # Periodic weather / TFR / NEXRAD updates
+│       └── requirements.txt    # Python libraries installed at build time
+└── tests/
+    ├── test_airac.py           # Unit tests for the cycle math (make test)
+    ├── test_housekeeping.py    # Unit tests for the cleanup and disk space logic
+    ├── test_health.py          # Unit tests for the health checks
+    └── test_config_docs.py     # Fails if a setting isn't documented in the README and docker-compose.yml
 ```
 
 ## Troubleshooting
 
-- **Containers not starting / mount errors:** replace `$PWD` in `docker-compose.yml` with an absolute path.
+- **Containers not starting:** run `docker compose logs` to see which service is failing.
+- **The log doesn't match this README (old messages, settings ignored):** the container is running an old image. Rebuild with `docker compose up -d --build`, or for a stubborn one `docker compose build --no-cache repo wx && docker compose up -d`. Check that the first log line of `avare-repo` mentions the version policy.
+- **Container shows `(unhealthy)`:** run `docker inspect --format '{{json .State.Health.Log}}' avare-repo` (or `avare-wx`, `avare-web`) to read the reason, then see Health monitoring for what each container checks.
 - **App can't find charts:** confirm the Private Server Address ends in `/regions`.
-- **App says data is outdated or not yet valid:** check `version.php` (see the note above).
-- **Timestamps or update times look off:** set `TZ` to your timezone (see Configuration).
-- **Disk filling up:** delete old version folders under `config/www/regions/`.
+- **App says data is outdated or not yet valid:** check that the server's date and `TZ` are right, and that `version.php` names the cycle valid today (see Keeping charts up to date).
+- **`version.php` shows an older cycle than expected:** either the newer cycle isn't valid yet, or the current one is still downloading. Check `docker compose logs -f repo`.
+- **Log says `databases.zip is stamped …`:** the `databases.zip` in that folder belongs to a different cycle than its folder name. That's a problem on the upstream server, not with your setup.
+- **A chart download keeps failing:** watch `docker compose logs -f repo`. Requests time out after 30 seconds and the sync retries every 30 minutes.
+- **Edited `default.conf` and nothing changed:** restart nginx with `docker compose restart nginx`.
+- **Directory listing times look off:** set `TZ` on the `nginx` service (see Configuration).
+- **Weather files look stale:** check `docker compose logs wx`. A failed download keeps the previous file, and the log shows how many files were updated each cycle.
+- **Log says `NOT ENOUGH DISK SPACE`:** the download would leave less than `MIN_FREE_GB` free. Free up space on the disk that holds `config/www/regions/`, or lower `MIN_FREE_GB` if you know the disk is big enough. The next check (within 30 minutes) picks up where it left off.
+- **Disk filling up:** expired cycles are deleted automatically (check that `PRUNE` isn't `false`, and look for `Deleted expired cycle` in `docker compose logs repo`). Anything else under `config/www/regions/` is yours to clean up.
 
 ## ⚠️ Avare-X is not supported
 
