@@ -7,7 +7,7 @@ services:
       - PGID=1000
       - TZ=America/Chicago # Timezone for the directory-listing times
     volumes:
-      - ./config:/config
+      - $PWD/config:/config #$PWD is the working directory. Some systems might need the absolute path.
     ports:
       - 80:80 # To listen on one address only, use e.g. 192.168.1.25:80:80
     healthcheck:
@@ -44,9 +44,7 @@ services:
     #   - HEALTH_FAIL_HOURS=3 # Container is unhealthy if checks keep failing for longer than this
     #   - HEALTH_FILE=/tmp/avare-health.json # Advanced: where the health status file is kept
     volumes:
-      - ./config/www/regions:/config/www/regions
-    restart: unless-stopped
-
+      - $PWD/config/www/regions:/config/www/regions #$PWD is the working directory. Some systems might need the absolute path. 
   wx:
     container_name: avare-wx
     build:
@@ -60,5 +58,4 @@ services:
       # - HEALTHCHECKS_URL=https://hc-ping.com/your-other-uuid # Optional: its own Healthchecks.io check (not the repo's)
       # - HEALTH_FILE=/tmp/wx-health.json # Advanced: where the health status file is kept
     volumes:
-      - ./config/www/regions:/config/www/regions
-    restart: unless-stopped
+      - $PWD/config/www/regions:/config/www/regions #$PWD is the working directory. Some systems might need the absolute path. 

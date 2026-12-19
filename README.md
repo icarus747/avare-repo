@@ -25,7 +25,7 @@ Avare normally downloads charts from the public apps4av servers. Running your ow
 
 ## How it works
 
-Three containers run together, and all restart automatically unless you stop them:
+Three containers run together:
 
 | Container | Role |
 |---|---|
@@ -51,6 +51,9 @@ The first run builds the `avare-repo` and `avare-wx` images and then clones Avar
 ```bash
 docker compose logs -f
 ```
+
+> [!NOTE]
+> The compose file uses `$PWD` for volume paths. Some systems need an absolute path instead. If you see mount errors, replace `$PWD` with the full path to the cloned directory.
 
 When it finishes, browse to `http://<your-server>/` to see the file listing.
 
@@ -84,7 +87,7 @@ On your phone or tablet:
 
 Defaults live in `docker-compose.yml` and the Dockerfiles. `docker-compose.yml` also lists every setting as a commented-out example with its default value, so you can uncomment what you need. Better still, override them with `environment:` in a `docker-compose.override.yml` (it's git-ignored, so your changes survive updates).
 
-| Variable | Service | Default | Purpose |
+| Variable | Used by | Default | Purpose |
 |---|---|---|---|
 | `INTERVAL_MIN` | `wx` | `60` | Minutes between weather / TFR / NEXRAD updates |
 | `TZ` | `nginx`, `repo`, `wx` | `America/Chicago` | Timezone for the directory-listing times (`nginx`), the date a new chart cycle becomes valid (`repo`), and log timestamps (`wx`). Set this to your own |
@@ -103,21 +106,14 @@ Defaults live in `docker-compose.yml` and the Dockerfiles. `docker-compose.yml` 
 | `PRUNE_DRY_RUN` | `repo` | `false` | Only log what would be deleted, without deleting anything. Handy for a first look |
 | `PUID`, `PGID` | `nginx` | `1000` | User and group nginx runs as, so it can read your `config/` folder. These belong to the [linuxserver.io nginx image](https://docs.linuxserver.io/images/docker-nginx/), not to avare-repo |
 
-Example `docker-compose.override.yml` (service names are `nginx`, `repo`, and `wx`):
+Example `docker-compose.override.yml`:
 
 ```yaml
 services:
-  wx:
+  avare-wx:                    # use the service name from docker-compose.yml
     environment:
       - INTERVAL_MIN=30
-      - REPO=http://my-buddys-server/regions/
-  nginx:
-    environment:
       - TZ=America/New_York
-  repo:
-    environment:
-      - TZ=America/New_York
-      - REPO=http://my-buddys-server/regions/
 ```
 
 An override file is also the right place for anything else unique to your setup, such as Traefik labels for a reverse proxy. Docker Compose picks it up automatically.
@@ -140,11 +136,15 @@ Once a newer cycle is in place, `avare-repo` deletes the folders of expired cycl
 - Age is judged by the cycle's date, not its number, so `2701` correctly counts as newer than `2613`.
 - Want a look before it deletes anything? Set `PRUNE_DRY_RUN=true`, restart, and read `docker compose logs repo`. Want a safety net? Set `PRUNE_KEEP_PREVIOUS=1`. To manage old cycles yourself, set `PRUNE=false` and delete the older (lower-numbered) folder by hand.
 
-> [!NOTE]
-> Nothing inside the data files says when they are valid, so the dates are worked out from the version number: `YY` is the year and `NN` the 28-day [AIRAC](https://www.icao.int/airnavigation/airac) cycle within that year. The year rolls over after the last cycle, so `2613` is followed by `2701`.
+1. Restart the containers:
+   ```bash
+   docker compose restart
+   ```
+2. `version_checker.py` looks for new data and syncs it to your server.
+3. Delete the superseded folder at `config/www/regions/xxxx`, where `xxxx` is the version number. **The lower number is the older data.**
 
 > [!IMPORTANT]
-> `version.php` is managed by `avare-repo` and reset to the cycle valid today at every check, so editing it by hand won't stick. Set `VERSION_POLICY=latest` if you'd rather it always follow the newest folder on the server.
+> You may need to set `version.php` manually to the correct version number based on when you initialized or synced the repo. Occasionally a newer cycle is published while its valid period is still in the future.
 
 ### Disk space
 
@@ -195,17 +195,13 @@ Each service pings `/start` when a check begins, the plain URL when it succeeds,
 ```
 avare-repo/
 ├── docker-compose.yml          # Suggested setup: repo, weather updater, nginx
-├── Makefile                    # Builds the images (make) and runs the unit tests (make test)
-├── .dockerignore               # Keeps config/ (chart data) out of the Docker build context
+├── Makefile                    # Builds the repo and weather images
 ├── config/
 │   ├── nginx/site-confs/
-│   │   └── default.conf        # nginx site config (read-only file server)
+│   │   └── default             # Basic nginx site configuration
 │   └── www/                    # Web root served by nginx (created on first run)
-│       └── regions/            # Everything the Avare app downloads
-│           ├── version.php     # Current chart version (just the number)
-│           ├── static/         # Static data zips
-│           ├── xxxx/           # One folder per chart version (lower number = older)
-│           └── *.zip           # Weather / TFR / NEXRAD files, refreshed by avare-wx
+│       └── regions/            # Everything the Avare app downloads: charts + weather/TFR/NEXRAD
+│           └── xxxx/           # One folder per chart version (lower number = older)
 ├── repo/                       # avare-repo image
 │   ├── Dockerfile              # python:3.14-slim + aria2, with a health check
 │   └── app/
@@ -241,15 +237,6 @@ avare-repo/
 - **Weather files look stale:** check `docker compose logs wx`. A failed download keeps the previous file, and the log shows how many files were updated each cycle.
 - **Log says `NOT ENOUGH DISK SPACE`:** the download would leave less than `MIN_FREE_GB` free. Free up space on the disk that holds `config/www/regions/`, or lower `MIN_FREE_GB` if you know the disk is big enough. The next check (within 30 minutes) picks up where it left off.
 - **Disk filling up:** expired cycles are deleted automatically (check that `PRUNE` isn't `false`, and look for `Deleted expired cycle` in `docker compose logs repo`). Anything else under `config/www/regions/` is yours to clean up.
-
-## Security
-
-This server is meant for your **local network**.
-
-- It serves plain HTTP with no authentication, and the directory listing is open to anyone who can reach it.
-- nginx only answers `GET` and `HEAD` requests. Temporary download files (`*.part` and `*.aria2`) return 404, although they can still appear in the directory listing while a download is running.
-- Don't port-forward it to the internet. For access away from home, use a VPN such as WireGuard or Tailscale.
-- To listen on one address only, change the port mapping in `docker-compose.yml`, for example `192.168.1.25:80:80`.
 
 ## ⚠️ Avare-X is not supported
 
