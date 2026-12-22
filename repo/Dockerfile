@@ -17,15 +17,19 @@ ENV PYTHONUNBUFFERED=1
 RUN apt-get update && \
     apt-get install -y --no-install-recommends aria2
 
-# Copy the scripts into the container
-COPY repo/app/*.py /app/
+# Copy the script into the container
+COPY  repo/app/version_checker.py repo/app/requirements.txt /app/
+
+# # Install necessary Python packages
+# RUN pip install requests beautifulsoup4
+# Install the Python dependencies
+RUN python -m venv venv && \
+    . venv/bin/activate && \
+    pip install --upgrade pip && \
+    pip install -r requirements.txt
 
 # Create a directory for downloads
 RUN mkdir -p /config/www/regions
-
-# Unhealthy if the disk is nearly full, a check hangs or is missed, or checks keep failing (see health.py)
-HEALTHCHECK --interval=5m --timeout=15s --start-period=2m --retries=2 \
-    CMD ["python", "/app/health.py"]
 
 # Run the script
 CMD ["venv/bin/python", "-u", "version_checker.py"]
