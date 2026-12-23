@@ -23,6 +23,7 @@ test:
 	python3 -m unittest discover -s tests -v
 
 clean:
+	docker compose down && \
 	-docker rmi -f $$(docker images --filter "reference=*avare*" -q) 2>/dev/null
 
 clean-all: clean delete-repo
