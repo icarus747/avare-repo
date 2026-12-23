@@ -99,7 +99,7 @@ Defaults live in `docker-compose.yml` and the Dockerfiles. `docker-compose.yml` 
 | `HEALTH_STALL_HOURS` | `repo` | `12` | A single check that runs longer than this makes the container unhealthy |
 | `HEALTH_FAIL_HOURS` | `repo` | `3` | Checks that keep failing for longer than this make the container unhealthy |
 | `HEALTH_FILE` | `repo`, `wx` | `/tmp/avare-health.json` (`repo`), `/tmp/wx-health.json` (`wx`) | Advanced: where the status file behind the Docker health check is kept. There's normally no reason to change it |
-| `MIN_FREE_GB` | `repo` | `10` | Free space (in GB) that must be left over after a download. A download that would eat into it is refused, and the container turns unhealthy if free space drops below it |
+| `MIN_FREE_GB` | `repo` | `5` | Free space (in GB) that must be left over after a download. A download that would eat into it is refused, and the container turns unhealthy if free space drops below it |
 | `PRUNE` | `repo` | `true` | Delete chart cycles that have expired (see Keeping charts up to date). Set to `false` to manage old cycles yourself |
 | `PRUNE_KEEP_PREVIOUS` | `repo` | `0` | How many expired cycles to keep as a safety net. `1` keeps the most recent expired cycle |
 | `PRUNE_DRY_RUN` | `repo` | `false` | Only log what would be deleted, without deleting anything. Handy for a first look |
@@ -154,7 +154,7 @@ Before downloading a cycle (or `static/`), `avare-repo` asks the server how big 
 
 - If they don't fit, it first deletes expired cycles (unless `PRUNE=false`) and checks again.
 - If there still isn't room, it **skips the download** instead of filling the disk, and logs `NOT ENOUGH DISK SPACE`. What is already downloaded and being served is never touched. The check is repeated every 30 minutes, so freeing some space is all it takes to continue.
-- The free space is logged at the start of every check, e.g. `Disk: 62.4 GB free (warning below 10 GB)`.
+- The free space is logged at the start of every check, e.g. `Disk: 62.4 GB free (warning below 5 GB)`.
 - A cycle that is prefetched ahead of time is only a best effort. If it doesn't fit, it is skipped with the same message and retried at the next check.
 
 > [!NOTE]

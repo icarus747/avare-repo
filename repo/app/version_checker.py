@@ -27,7 +27,7 @@ VERSION_POLICY = (os.environ.get("VERSION_POLICY") or "valid").lower()
 # Download the next cycle ahead of time so it is ready the moment it becomes valid
 PREFETCH_NEXT = (os.environ.get("PREFETCH_NEXT") or "true").lower() in ("1", "true", "yes", "on")
 # Free space (in GB) that must be left over after a download. A download that would eat into it is refused
-MIN_FREE_GB = float(os.environ.get("MIN_FREE_GB") or 10)
+MIN_FREE_GB = float(os.environ.get("MIN_FREE_GB") or 5)
 MIN_FREE_BYTES = int(MIN_FREE_GB * 1024 ** 3)
 # Delete chart cycles that have expired, once the cycle that replaced them is in place
 PRUNE = (os.environ.get("PRUNE") or "true").lower() in ("1", "true", "yes", "on")
