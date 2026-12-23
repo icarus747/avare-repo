@@ -231,10 +231,11 @@ avare-repo/
 ## Uninstalling
 
 To uninstall, stop the docker services `docker compose down` and run `make <option>`.  
+
 Options: 
-`make clean` - deletes the docker images.
-`make delete-repo` - deletes the files under ./config/* except the default.conf
-`make clean-all` deletes the docker images and deletes the repo files.
+- `make clean` - deletes the docker images.
+- `make delete-repo` - deletes the files under ./config/* except the default.conf
+- `make clean-all` deletes the docker images and deletes the repo files.
 
 ## Troubleshooting
 
