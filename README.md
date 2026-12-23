@@ -46,7 +46,9 @@ cd avare-repo
 docker compose up -d --build
 ```
 
-The first run builds the `avare-repo` and `avare-wx` images and then clones Avare's repository to local disk, so **expect it to take a while**. Follow progress with:
+The first run builds the `avare-repo` and `avare-wx` images and then clones Avare's repository to local disk, so **expect it to take a while**. 
+You can use `make` to build the images with additional tags. 
+Follow progress with:
 
 ```bash
 docker compose logs -f
@@ -66,16 +68,16 @@ docker compose up -d --build
 On your phone or tablet:
 
 1. Open **Menu ► Preferences ► Storage and Downloads ► Private Server Address**
-2. Enter your server's address followed by `/regions`:
+2. Enter your server's address followed by `/regions/`:
 
    ```
-   http://<your-server>/regions
+   http://<your-server>/regions/
    ```
 
-   Replace `<your-server>` with your server's IP address or hostname, e.g. `http://192.168.1.25/regions`.
+   Replace `<your-server>` with your server's IP address or hostname, e.g. `http://192.168.1.25/regions/`.
 
 > [!IMPORTANT]
-> `/regions` is required. It mirrors the path layout of the apps4av server.
+> `/regions/` is required. It mirrors the path layout of the apps4av server.
 
 > [!TIP]
 > Give the server a static IP or a DHCP reservation so the address doesn't change. Your phone or tablet must be able to reach the server (same network, or a VPN).
@@ -226,12 +228,20 @@ avare-repo/
     └── test_config_docs.py     # Fails if a setting isn't documented in the README and docker-compose.yml
 ```
 
+## Uninstalling
+
+To uninstall, stop the docker services `docker compose down` and run `make <option>`.  
+Options: 
+`make clean` - deletes the docker images.
+`make delete-repo` - deletes the files under ./config/* except the default.conf
+`make clean-all` deletes the docker images and deletes the repo files.
+
 ## Troubleshooting
 
 - **Containers not starting:** run `docker compose logs` to see which service is failing.
 - **The log doesn't match this README (old messages, settings ignored):** the container is running an old image. Rebuild with `docker compose up -d --build`, or for a stubborn one `docker compose build --no-cache repo wx && docker compose up -d`. Check that the first log line of `avare-repo` mentions the version policy.
 - **Container shows `(unhealthy)`:** run `docker inspect --format '{{json .State.Health.Log}}' avare-repo` (or `avare-wx`, `avare-web`) to read the reason, then see Health monitoring for what each container checks.
-- **App can't find charts:** confirm the Private Server Address ends in `/regions`.
+- **App can't find charts:** confirm the Private Server Address ends in `/regions/`.
 - **App says data is outdated or not yet valid:** check that the server's date and `TZ` are right, and that `version.php` names the cycle valid today (see Keeping charts up to date).
 - **`version.php` shows an older cycle than expected:** either the newer cycle isn't valid yet, or the current one is still downloading. Check `docker compose logs -f repo`.
 - **Log says `databases.zip is stamped …`:** the `databases.zip` in that folder belongs to a different cycle than its folder name. That's a problem on the upstream server, not with your setup.
